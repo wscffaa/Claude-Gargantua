@@ -1,35 +1,37 @@
 {
-  "name": "claude-ip-shield",
+  "name": "claude-gargantua",
   "owner": {
     "name": "wscffaa",
     "email": "wscffaa@users.noreply.github.com"
   },
   "metadata": {
-    "description": "macOS Only four-layer fail-closed IP leak shield for Claude Desktop, Claude Duet (Aibo), and Claude Code CLI (Clash Party + fail-closed PAC + LuLu v4.6+ passive mode).",
-    "version": "1.1.0"
+    "description": "macOS Only No-VM four-layer fail-closed IP leak shield for Claude Desktop, Claude Duet (Aibo), and Claude Code CLI (Clash Party + fail-closed PAC + LuLu v4.6+ passive mode).",
+    "version": "1.2.0"
   },
   "plugins": [
     {
-      "name": "ip-shield",
-      "description": "macOS Only four-layer fail-closed IP leak shield for Claude Desktop, Claude Duet (Aibo), and Claude Code CLI using Clash Party (127.0.0.1:17896 -> REJECT + fail-closed local PAC on 127.0.0.1:10000), ~/.claude/settings.json proxy pinning, and LuLu v4.6+ passive mode.",
-      "version": "1.1.0",
+      "name": "gargantua",
+      "description": "macOS Only No-VM four-layer fail-closed IP leak shield for Claude Desktop, Claude Duet (Aibo), and Claude Code CLI using Clash Party (127.0.0.1:17896 -> REJECT + fail-closed local PAC on 127.0.0.1:10000), ~/.claude/settings.json proxy pinning, and LuLu v4.6+ passive mode.",
+      "version": "1.2.0",
       "author": {
         "name": "wscffaa",
         "email": "wscffaa@users.noreply.github.com"
       },
       "source": "./",
-      "strict": false,
       "skills": [
         "./skills/claude-ip-shield"
       ],
       "license": "MIT",
-      "homepage": "https://github.com/wscffaa/claude-ip-shield",
-      "repository": "https://github.com/wscffaa/claude-ip-shield",
+      "homepage": "https://github.com/wscffaa/Claude-Gargantua",
+      "repository": "https://github.com/wscffaa/Claude-Gargantua",
       "keywords": [
         "claude",
+        "claude-gargantua",
         "claude-code",
         "claude-desktop",
+        "claude-duet",
         "macos",
+        "no-vm",
         "clash-party",
         "lulu",
         "ip-leak",

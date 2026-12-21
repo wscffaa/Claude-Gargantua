@@ -1,12 +1,12 @@
 name: Feature request
-description: Propose an improvement for claude-ip-shield (macOS Only)
+description: Propose an improvement for Claude-Gargantua (macOS Only)
 title: "[feat]: "
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        `claude-ip-shield` focuses on macOS + Clash Party + LuLu v4.6.0+ passive mode + read-only auditing.
+        `Claude-Gargantua` focuses on macOS + Clash Party + LuLu v4.6.0+ passive mode + read-only auditing.
   - type: textarea
     id: problem
     attributes:

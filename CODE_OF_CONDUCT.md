@@ -2,7 +2,7 @@
 
 ## Our Pledge
 
-We pledge to make participation in `claude-ip-shield` a harassment-free experience for everyone, regardless of background, experience level, or identity. We commit to acting and interacting in ways that contribute to an open, welcoming, and constructive community.
+We pledge to make participation in `Claude-Gargantua` a harassment-free experience for everyone, regardless of background, experience level, or identity. We commit to acting and interacting in ways that contribute to an open, welcoming, and constructive community.
 
 ## Expected Behavior
 

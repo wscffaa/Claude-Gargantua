@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a bug in claude-ip-shield (macOS Only)
+description: Report a bug in Claude-Gargantua (macOS Only)
 title: "[bug]: "
 labels: ["bug"]
 body:

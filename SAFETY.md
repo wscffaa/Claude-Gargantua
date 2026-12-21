@@ -2,9 +2,9 @@
 
 English | [中文](SAFETY.zh.md)
 
-This document defines the operational safety boundaries, host-modification guarantees, and rollback contracts of `claude-ip-shield`. For private vulnerability reporting, see [SECURITY.md](SECURITY.md). For community behavior guidelines, see [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+This document defines the operational safety boundaries, host-modification guarantees, and rollback contracts of `Claude-Gargantua`. For private vulnerability reporting, see [SECURITY.md](SECURITY.md). For community behavior guidelines, see [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
-## What `claude-ip-shield` Touches (Only After Confirmation)
+## What `Claude-Gargantua` Touches (Only After Confirmation)
 
 Every workflow starts with the strictly read-only script `skills/claude-ip-shield/scripts/audit_claude_ip.sh`. No file, proxy rule, or firewall setting is written until the operator reviews a timestamped backup plan, inspects the exact diff or command, and grants explicit confirmation:
 
@@ -25,7 +25,7 @@ Every workflow starts with the strictly read-only script `skills/claude-ip-shiel
 ## Human-Only OS Approval Gates
 
 - **macOS Network Extension approval**: enabling LuLu's System/Network Extension in **System Settings → General → Login Items & Extensions** must always be clicked by the human user.
-- **No security bypasses**: `claude-ip-shield` never disables macOS System Integrity Protection (SIP), Gatekeeper, code signing, or TCC permissions.
+- **No security bypasses**: `Claude-Gargantua` never disables macOS System Integrity Protection (SIP), Gatekeeper, code signing, or TCC permissions.
 
 ## Independent Per-Layer Rollback
 

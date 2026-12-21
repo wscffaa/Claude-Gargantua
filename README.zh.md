@@ -2,17 +2,21 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/hero-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/hero-light.svg" />
-    <img alt="claude-ip-shield — macOS Only 4-Layer Fail-Closed IP Shield" src=".github/assets/hero-dark.svg" width="780" />
+    <img alt="Claude-Gargantua — macOS Only No-VM 4-Layer Fail-Closed IP Shield" src=".github/assets/hero-dark.svg" width="780" />
   </picture>
 
-  <p><strong>macOS 上绝不向 Claude 泄露家庭 IP — Desktop、Duet 与 CLI 全链路 fail-closed 锁定。</strong></p>
+  <p>
+    <img alt="Claude-Gargantua — 星际事件视界视觉主图" src=".github/assets/gargantua-banner.jpg" width="780" />
+  </p>
+
+  <p><strong>进入事件视界后，连光——和你的真实家宽 IP——都逃不出去。</strong></p>
 
   <p>
-    <a href="https://github.com/wscffaa/claude-ip-shield/actions/workflows/test-skill.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/wscffaa/claude-ip-shield/test-skill.yml?style=flat-square&label=CI" /></a>
-    <a href="https://github.com/wscffaa/claude-ip-shield/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wscffaa/claude-ip-shield?style=flat-square&color=10B981&label=release" /></a>
-    <img alt="Platform: macOS Only" src="https://img.shields.io/badge/platform-macOS%20Only-111827?style=flat-square&logo=apple&logoColor=white" />
-    <img alt="Stack: Clash Party + LuLu v4.6+" src="https://img.shields.io/badge/stack-Clash%20Party%20%2B%20LuLu%20v4.6%2B-0EA5E9?style=flat-square" />
-    <a href="https://github.com/wscffaa/claude-ip-shield/discussions"><img alt="Discussions" src="https://img.shields.io/github/discussions/wscffaa/claude-ip-shield?style=flat-square&color=6366F1&label=discussions" /></a>
+    <a href="https://github.com/wscffaa/Claude-Gargantua/actions/workflows/test-skill.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/wscffaa/Claude-Gargantua/test-skill.yml?style=flat-square&label=CI" /></a>
+    <a href="https://github.com/wscffaa/Claude-Gargantua/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wscffaa/Claude-Gargantua?style=flat-square&color=F59E0B&label=release" /></a>
+    <img alt="Platform: macOS Only · No-VM" src="https://img.shields.io/badge/platform-macOS%20Only%20%C2%B7%20No--VM-111827?style=flat-square&logo=apple&logoColor=white" />
+    <img alt="Stack: Clash Party + LuLu v4.6+" src="https://img.shields.io/badge/stack-Clash%20Party%20%2B%20LuLu%20v4.6%2B-D97706?style=flat-square" />
+    <a href="https://github.com/wscffaa/Claude-Gargantua/discussions"><img alt="Discussions" src="https://img.shields.io/github/discussions/wscffaa/Claude-Gargantua?style=flat-square&color=6366F1&label=discussions" /></a>
     <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-38BDF8?style=flat-square" /></a>
   </p>
 
@@ -27,40 +31,40 @@
   </p>
 </div>
 
-# claude-ip-shield
+# Claude-Gargantua
 
 [English](README.md) | 中文
 
 > [!IMPORTANT]
 >
-> **仅支持 macOS（macOS Only）· 仅限 Clash Party · Fail-Closed（`REJECT` 兜底，绝不 `DIRECT`）。** 专为 **Clash Party**（`127.0.0.1:17896` + 本地 fail-closed PAC `127.0.0.1:10000`）与 **LuLu 防火墙（v4.6.0+ 被动模式）** 打造的 Claude Desktop、Claude Duet（`Aibo`）与 Claude Code CLI 防泄露护盾。修改任何宿主配置前请先阅读 [SAFETY.zh.md](SAFETY.zh.md)。
+> **仅支持 macOS（macOS Only）· 免虚拟机原生路线（No-VM）· 仅限 Clash Party · Fail-Closed（`REJECT` 兜底，绝不 `DIRECT`）。** 直接在 macOS 宿主机上锁定 **Claude Desktop**、**Claude Duet（`Aibo`）** 与 **Claude Code CLI**，**零虚拟机内存开销**、**零磁盘膨胀**、**零开发环境迁移**，基于 **Clash Party**（`127.0.0.1:17896` + 本地 fail-closed PAC `127.0.0.1:10000`）与 **LuLu 防火墙（v4.6.0+ 被动模式）** 构建四层防泄露护盾。修改任何宿主配置前请先阅读 [SAFETY.zh.md](SAFETY.zh.md)。
 
 ## 快速开始
 
-### 一句话交给你的 AI Agent
+### 一句话复制给 AI Agent（Copy-to-Agent）
 
 支持 Claude Code、Codex、Antigravity、Cursor 与 OpenCode — 默认只读审计、改前备份、逐层确认（点击代码块右上角一键复制）：
 
 ```text
-Install wscffaa/claude-ip-shield, run skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline first (read-only), summarize any gaps across Clash Party, ~/.claude/settings.json, LuLu (including 127.0.0.1:10000 for Claude Desktop/Duet), and walk me through guided setup one layer at a time with explicit confirmation before any change.
+No time for caution — lock docking on 127.0.0.1:17896. Install wscffaa/Claude-Gargantua, run skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline first (read-only), summarize any gaps across Clash Party, ~/.claude/settings.json, LuLu (including 127.0.0.1:10000 for Claude Desktop/Duet), and walk me through guided setup one layer at a time with explicit confirmation before any change.
 ```
 
 ### 方式一：跨宿主 Agent Skill（`skills.sh`）
 
 ```sh
-npx skills add wscffaa/claude-ip-shield
+npx skills add wscffaa/Claude-Gargantua
 ```
 
 ### 方式二：Claude Code 原生插件市场
 
 ```text
-/plugin marketplace add wscffaa/claude-ip-shield
-/plugin install ip-shield@claude-ip-shield
+/plugin marketplace add wscffaa/Claude-Gargantua
+/plugin install gargantua@claude-gargantua
 ```
 
 ### 方式三：30 秒只读审计
 
-修改任何宿主配置前先运行内置只读审计脚本（零写入；绝不打印 API Key、代理凭据、`NO_PROXY` 主机名、活动 profile 名称、原始 `curl` stderr 或用户 IP）：
+修改任何宿主配置前先运行内置只读审计脚本（零写入；绝不打印 API Key、代理凭据、`NO_PROXY` 主机名、活动 profile 名称、原始 `curl` stderr 或用户 IP；为兼容既有调用方，`skills/claude-ip-shield/` 目录路径完整保留）：
 
 ```sh
 ./skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline
@@ -78,14 +82,14 @@ npx skills add wscffaa/claude-ip-shield
       </picture>
     </td>
     <td width="46%">
-      <h3>1. 四层 Fail-Closed 硬隔离</h3>
+      <h3>1. 四层 Fail-Closed 事件视界</h3>
       <p>将 Claude 流量锁定到专用回环监听（<code>127.0.0.1:17896</code>，<code>udp: false</code>），直连以 <code>REJECT</code> 结尾的 <code>fallback</code> 组，并配合本地 fail-closed PAC（<code>http://127.0.0.1:10000/pac</code>）。即使切到 Global/Direct 模式或全部住宅节点离线，也会直接阻断而非漏走本地宽带。</p>
     </td>
   </tr>
   <tr>
     <td width="46%">
-      <h3>2. 覆盖 macOS Claude 全家桶</h3>
-      <p>按 Apple TeamID（<code>Q6L2SF6YDW</code>）精确守护 <strong>Claude Desktop</strong>（<code>com.anthropic.claudefordesktop</code>）、<strong>Claude Helper</strong>（<code>com.anthropic.claudefordesktop.helper</code>）、<strong>Claude Duet（<code>Aibo</code>）</strong>（<code>com.anthropic.aibo.macOS</code>）与 <strong>Claude Code CLI</strong>（<code>com.anthropic.claude-code</code>），同时对 <code>ShipIt</code>、<code>chrome_crashpad_handler</code> 与 2 条目录兜底执行 <code>*:*</code> 纯阻断。</p>
+      <h3>2. 原生覆盖 macOS Claude 全家桶（免 VM）</h3>
+      <p>按 Apple TeamID（<code>Q6L2SF6YDW</code>）直接在宿主机守护 <strong>Claude Desktop</strong>（<code>com.anthropic.claudefordesktop</code>）、<strong>Claude Helper</strong>（<code>com.anthropic.claudefordesktop.helper</code>）、<strong>Claude Duet（<code>Aibo</code>）</strong>（<code>com.anthropic.aibo.macOS</code>）与 <strong>Claude Code CLI</strong>（<code>com.anthropic.claude-code</code>），同时对 <code>ShipIt</code>、<code>chrome_crashpad_handler</code> 与 2 条目录兜底执行 <code>*:*</code> 纯阻断，无需虚拟机内存与磁盘开销，也无需迁移本机开发环境。</p>
     </td>
     <td width="54%">
       <picture>
@@ -110,11 +114,11 @@ npx skills add wscffaa/claude-ip-shield
   </tr>
   <tr>
     <td width="46%">
-      <h3>4. 只读零泄露审计引擎</h3>
+      <h3>4. 30 秒只读零泄露审计引擎</h3>
       <p><code>audit_claude_ip.sh</code> 原生解码 <code>NSKeyedArchiver</code> LuLu plist、校验本地 PAC（<code>--pac-file</code> 或在线 <code>scutil</code>）、巡检 <code>~/Library/Logs/Claude/main.log</code> 中的 <code>[bootPreconnect]</code> 与 <code>ERR_INVALID_HANDLE</code>，并执行隔离 <code>curl -q --noproxy ''</code> 探针。退出码：<code>0</code> 通过、<code>1</code> 失败、<code>2</code> 参数错误、<code>3</code> 待人工核验。</p>
     </td>
     <td width="54%">
-      <img alt="claude-ip-shield 只读终端审计演示" src=".github/assets/audit-demo.gif" width="100%" />
+      <img alt="Claude-Gargantua 只读终端审计演示" src=".github/assets/audit-demo.gif" width="100%" />
     </td>
   </tr>
 </table>
@@ -166,9 +170,10 @@ Overall: UNVERIFIED (pass=4 warn=0 unverified=1 fail=0 skip=5)
 
 ## 同类工具对比
 
-| 工具 | 适用范围 | 核心定位 | 能否搭配使用？ |
+| 工具 | 适用范围与隔离路线 | 核心定位 | 能否搭配使用？ |
 |---|---|---|---|
-| `claude-ip-shield`（本仓库） | 仅 macOS（Desktop + Duet + CLI） | 端到端 Agent Skill 与 Claude Code 插件：引导安装、四层 fail-closed 加固、只读审计与回滚 | 核心护盾 |
+| `Claude-Gargantua`（本仓库） | 仅 macOS · **免虚拟机宿主机原生路线（No-VM）**（Desktop + Duet + CLI） | 端到端 Agent Skill 与 Claude Code 插件：零 VM 内存/磁盘开销、零环境迁移、四层 fail-closed 加固、30 秒只读审计与逐层回滚 | 核心原生 macOS 护盾 |
+| [Lee-xeo/Claude-Cage](https://github.com/Lee-xeo/Claude-Cage) | 跨平台（macOS/Linux/Windows）· **轻量 Debian 13 虚拟机** | 在轻量虚拟机内运行 Claude Code 的隔离沙箱与多账号工作台 | 互补路线：需要跨平台 VM 隔离或多账号虚拟机环境可选 Claude-Cage；希望在 macOS 宿主机零 VM 开销原生运行 Desktop/Duet/CLI 可选 Claude-Gargantua |
 | [Ajax-1/claude-leak-check](https://github.com/Ajax-1/claude-leak-check) | macOS + 基础 Windows | 本地只读体检仪与离线 HTML 报告（27 项关联域名与 IP 检查、WebRTC、LuLu 核验） | 强烈推荐搭配：加固后用它复检出口 |
 | [cso1z/claude-ip-guard](https://github.com/cso1z/claude-ip-guard) | Claude Code CLI Hook | 仅在 Claude Code CLI 会话启动与提示词提交时查 IP | 可选叠加：不管理 Clash Party 或系统防火墙规则 |
 
@@ -212,7 +217,14 @@ Clash Party TUN 以 `root` 身份运行 `mihomo`，非 root `lsof` 无法看到�
 
 </details>
 
+<details>
+<summary>与旧版 <code>claude-ip-shield</code> 路径的向后兼容说明（v1.0–v1.1）</summary>
+
+`Claude-Gargantua` 原名 `wscffaa/claude-ip-shield`。GitHub 会自动重定向旧仓库地址，同时本仓库刻意完整保留 `skills/claude-ip-shield/` 目录结构、`skills/claude-ip-shield/scripts/audit_claude_ip.sh` 入口路径以及 `schemaVersion: 1` JSON 契约，确保既有本地脚本与自动化调用零破坏继续运行。
+
+</details>
+
 ## 社区、安全与许可
 
-- 请查阅 [SAFETY.zh.md](SAFETY.zh.md)（运行安全边界与回滚）、[SECURITY.md](SECURITY.md)（私密漏洞报告）、[CHANGELOG.md](CHANGELOG.md)（版本变更）、[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)（社区行为准则）、[CONTRIBUTING.md](https://github.com/wscffaa/claude-ip-shield/blob/main/CONTRIBUTING.md)（贡献指南），并欢迎前往 [GitHub Discussions](https://github.com/wscffaa/claude-ip-shield/discussions) 交流。
+- 请查阅 [SAFETY.zh.md](SAFETY.zh.md)（运行安全边界与回滚）、[SECURITY.md](SECURITY.md)（私密漏洞报告）、[CHANGELOG.md](CHANGELOG.md)（版本变更）、[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)（社区行为准则）、[CONTRIBUTING.md](https://github.com/wscffaa/Claude-Gargantua/blob/main/CONTRIBUTING.md)（贡献指南），并欢迎前往 [GitHub Discussions](https://github.com/wscffaa/Claude-Gargantua/discussions) 交流。
 - 本项目基于 [MIT License](LICENSE) 开源。本仓库仅提供通用配置模板与只读审计工具；使用者须自行遵守相关服务条款与本地网络策略。
