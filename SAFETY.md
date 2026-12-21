@@ -17,22 +17,22 @@ Every workflow starts with the strictly read-only script `skills/claude-ip-shiel
 
 ## What Is Never Read, Printed, Logged, or Touched
 
-- **Zero credential or secret access**: `audit_claude_ip.sh` and the skill never read, print, log, or transmit API keys (`ANTHROPIC_API_KEY`), auth tokens, proxy usernames/passwords, browser cookies, subscription URLs, or node names.
-- **Zero raw diagnostic leaks**: `--json` and text reports emit only sanitized booleans, counts, and enums (`schemaVersion: 1`) — never raw proxy URLs, `NO_PROXY` hostnames, active LuLu profile names, raw `curl` stderr, raw `main.log` lines, or user IPs.
-- **Zero privilege escalation**: `audit_claude_ip.sh` never invokes `sudo` and never writes to disk; when root-owned LuLu files cannot be read, it exits `3` (`unverified`) rather than escalating privileges or faking a pass.
-- **Zero unrelated host changes & zero telemetry**: unrelated macOS apps, system files, SSH keys, and shell profiles are never modified, and the tool makes zero analytics or phone-home requests.
+- No credential or secret access: `audit_claude_ip.sh` and the skill never read, print, log, or transmit API keys (`ANTHROPIC_API_KEY`), auth tokens, proxy usernames/passwords, browser cookies, subscription URLs, or node names.
+- No raw diagnostic leaks: `--json` and text reports emit only sanitized booleans, counts, and enums (`schemaVersion: 1`), never raw proxy URLs, `NO_PROXY` hostnames, active LuLu profile names, raw `curl` stderr, raw `main.log` lines, or user IPs.
+- No privilege escalation: `audit_claude_ip.sh` never invokes `sudo` and never writes to disk; when root-owned LuLu files cannot be read, it exits `3` (`unverified`) rather than escalating privileges or faking a pass.
+- No unrelated host changes or telemetry: unrelated macOS apps, system files, SSH keys, and shell profiles are never modified, and the tool makes no analytics or phone-home requests.
 
 ## Human-Only OS Approval Gates
 
-- **macOS Network Extension approval**: enabling LuLu's System/Network Extension in **System Settings → General → Login Items & Extensions** must always be clicked by the human user.
-- **No security bypasses**: `Claude-Gargantua` never disables macOS System Integrity Protection (SIP), Gatekeeper, code signing, or TCC permissions.
+- macOS Network Extension approval: enabling LuLu's System/Network Extension in **System Settings → General → Login Items & Extensions** must always be clicked by the human user.
+- No security bypasses: `Claude-Gargantua` never disables macOS System Integrity Protection (SIP), Gatekeeper, code signing, or TCC permissions.
 
 ## Independent Per-Layer Rollback
 
 Every layer reverts independently without affecting the rest of macOS networking:
 
-1. **Layer 1 (Clash Party)**: detach the local Override and switch System Proxy PAC off in Clash Party, then reload.
-2. **Layer 2 (`~/.claude/settings.json`)**: restore `~/.claude/settings.json.bak.<TIMESTAMP>` or remove only the 6 `env` proxy keys.
-3. **Layer 3 (LuLu)**: delete the Anthropic `Q6L2SF6YDW` rules and 2 directory fallbacks in LuLu → **Rules**, and restore `allowLocalHost` if desired.
+1. Layer 1 (Clash Party): detach the local Override and switch System Proxy PAC off in Clash Party, then reload.
+2. Layer 2 (`~/.claude/settings.json`): restore `~/.claude/settings.json.bak.<TIMESTAMP>` or remove only the 6 `env` proxy keys.
+3. Layer 3 (LuLu): delete the Anthropic `Q6L2SF6YDW` rules and 2 directory fallbacks in LuLu → **Rules**, and restore `allowLocalHost` if desired.
 
 Full step-by-step rollback and troubleshooting commands live in [skills/claude-ip-shield/references/rollback-and-troubleshooting.md](skills/claude-ip-shield/references/rollback-and-troubleshooting.md).

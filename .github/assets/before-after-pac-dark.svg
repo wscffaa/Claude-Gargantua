@@ -9,7 +9,7 @@
   </defs>
 
   <rect width="920" height="340" rx="14" fill="#0D1117" stroke="#30363D" stroke-width="1.2"/>
-  <text x="28" y="34" fill="#8B949E" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="12" font-weight="600" letter-spacing="1.2">LULU allowLocalHost=false + CLASH PARTY PAC (127.0.0.1:10000) · SURGICAL ROOT FIX</text>
+  <text x="28" y="34" fill="#8B949E" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="12" font-weight="600" letter-spacing="1.2">LULU allowLocalHost=false + CLASH PARTY PAC (127.0.0.1:10000) · PAC PORT FIX</text>
 
   <!-- LEFT: BEFORE -->
   <g transform="translate(28, 52)">
@@ -40,7 +40,7 @@
     <rect x="0" y="0" width="418" height="260" rx="12" fill="#161B22" stroke="#34D399" stroke-opacity="0.65" stroke-width="1.4"/>
     <rect x="16" y="16" width="76" height="24" rx="6" fill="#064E3B"/>
     <text x="54" y="32" text-anchor="middle" fill="#6EE7B7" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="11.5" font-weight="700">AFTER</text>
-    <text x="104" y="33" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="600">Surgical 127.0.0.1:10000 Allow</text>
+    <text x="104" y="33" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="600">Exact 127.0.0.1:10000 Allow</text>
 
     <rect x="16" y="54" width="386" height="44" rx="8" fill="#0D1117" stroke="#30363D"/>
     <text x="28" y="73" fill="#34D399" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="11.5">1. Allow 127.0.0.1:10000 (GUI apps ONLY)</text>

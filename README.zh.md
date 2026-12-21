@@ -6,10 +6,10 @@
   </picture>
 
   <p>
-    <img alt="Claude-Gargantua — 星际事件视界视觉主图" src=".github/assets/gargantua-banner.jpg" width="780" />
+    <img alt="Claude-Gargantua 黑洞主图" src=".github/assets/gargantua-banner.jpg" width="780" />
   </p>
 
-  <p><strong>进入事件视界后，连光——和你的真实家宽 IP——都逃不出去。</strong></p>
+  <p><strong>连光都逃不出去，真实 IP 也一样。</strong></p>
 
   <p>
     <a href="https://github.com/wscffaa/Claude-Gargantua/actions/workflows/test-skill.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/wscffaa/Claude-Gargantua/test-skill.yml?style=flat-square&label=CI" /></a>
@@ -37,16 +37,16 @@
 
 > [!IMPORTANT]
 >
-> **仅支持 macOS（macOS Only）· 免虚拟机原生路线（No-VM）· 仅限 Clash Party · Fail-Closed（`REJECT` 兜底，绝不 `DIRECT`）。** 直接在 macOS 宿主机上锁定 **Claude Desktop**、**Claude Duet（`Aibo`）** 与 **Claude Code CLI**，**零虚拟机内存开销**、**零磁盘膨胀**、**零开发环境迁移**，基于 **Clash Party**（`127.0.0.1:17896` + 本地 fail-closed PAC `127.0.0.1:10000`）与 **LuLu 防火墙（v4.6.0+ 被动模式）** 构建四层防泄露护盾。修改任何宿主配置前请先阅读 [SAFETY.zh.md](SAFETY.zh.md)。
+> **仅支持 macOS（macOS Only）· 免虚拟机（No-VM）· 仅限 Clash Party · Fail-Closed（`REJECT` 兜底，绝不 `DIRECT`）。** 直接在 macOS 宿主机上，用 **Clash Party**（`127.0.0.1:17896` + 本地 fail-closed PAC `127.0.0.1:10000`）和 **LuLu 防火墙（v4.6.0+ 被动模式）** 锁定 **Claude Desktop**、**Claude Duet（`Aibo`）** 与 **Claude Code CLI**，不需要开虚拟机，也不用迁移本机开发环境。修改任何宿主配置前请先阅读 [SAFETY.zh.md](SAFETY.zh.md)。
 
 ## 快速开始
 
 ### 一句话复制给 AI Agent（Copy-to-Agent）
 
-支持 Claude Code、Codex、Antigravity、Cursor 与 OpenCode — 默认只读审计、改前备份、逐层确认（点击代码块右上角一键复制）：
+支持 Claude Code、Codex、Antigravity、Cursor 与 OpenCode。默认先只读审计、改前备份、逐层确认（点击代码块右上角复制）：
 
 ```text
-No time for caution — lock docking on 127.0.0.1:17896. Install wscffaa/Claude-Gargantua, run skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline first (read-only), summarize any gaps across Clash Party, ~/.claude/settings.json, LuLu (including 127.0.0.1:10000 for Claude Desktop/Duet), and walk me through guided setup one layer at a time with explicit confirmation before any change.
+Install wscffaa/Claude-Gargantua, run skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline first (read-only), summarize any gaps across Clash Party (127.0.0.1:17896), ~/.claude/settings.json, and LuLu (including 127.0.0.1:10000 for Claude Desktop/Duet), and walk me through guided setup one layer at a time with explicit confirmation before any change.
 ```
 
 ### 方式一：跨宿主 Agent Skill（`skills.sh`）
@@ -82,14 +82,14 @@ npx skills add wscffaa/Claude-Gargantua
       </picture>
     </td>
     <td width="46%">
-      <h3>1. 四层 Fail-Closed 事件视界</h3>
+      <h3>1. 四层 Fail-Closed 隔离</h3>
       <p>将 Claude 流量锁定到专用回环监听（<code>127.0.0.1:17896</code>，<code>udp: false</code>），直连以 <code>REJECT</code> 结尾的 <code>fallback</code> 组，并配合本地 fail-closed PAC（<code>http://127.0.0.1:10000/pac</code>）。即使切到 Global/Direct 模式或全部住宅节点离线，也会直接阻断而非漏走本地宽带。</p>
     </td>
   </tr>
   <tr>
     <td width="46%">
       <h3>2. 原生覆盖 macOS Claude 全家桶（免 VM）</h3>
-      <p>按 Apple TeamID（<code>Q6L2SF6YDW</code>）直接在宿主机守护 <strong>Claude Desktop</strong>（<code>com.anthropic.claudefordesktop</code>）、<strong>Claude Helper</strong>（<code>com.anthropic.claudefordesktop.helper</code>）、<strong>Claude Duet（<code>Aibo</code>）</strong>（<code>com.anthropic.aibo.macOS</code>）与 <strong>Claude Code CLI</strong>（<code>com.anthropic.claude-code</code>），同时对 <code>ShipIt</code>、<code>chrome_crashpad_handler</code> 与 2 条目录兜底执行 <code>*:*</code> 纯阻断，无需虚拟机内存与磁盘开销，也无需迁移本机开发环境。</p>
+      <p>按 Apple TeamID（<code>Q6L2SF6YDW</code>）直接在宿主机管住 <strong>Claude Desktop</strong>（<code>com.anthropic.claudefordesktop</code>）、<strong>Claude Helper</strong>（<code>com.anthropic.claudefordesktop.helper</code>）、<strong>Claude Duet（<code>Aibo</code>）</strong>（<code>com.anthropic.aibo.macOS</code>）与 <strong>Claude Code CLI</strong>（<code>com.anthropic.claude-code</code>），同时对 <code>ShipIt</code>、<code>chrome_crashpad_handler</code> 与 2 条目录兜底执行 <code>*:*</code> 纯阻断，不占虚拟机内存和磁盘，也不用迁移开发环境。</p>
     </td>
     <td width="54%">
       <picture>
@@ -108,13 +108,13 @@ npx skills add wscffaa/Claude-Gargantua
       </picture>
     </td>
     <td width="46%">
-      <h3>3. 根治 LuLu 10000 端口 PAC 故障</h3>
-      <p>LuLu 开启 <code>allowLocalHost=false</code> 时，拦截 Clash Party 本地 PAC（<code>127.0.0.1:10000</code>）会导致 Electron 退回 <code>(direct)</code> 并永久报 <code>net::ERR_INVALID_HANDLE (-5)</code>。仅为 Claude GUI 应用精准放行 <code>127.0.0.1:10000</code>，即可恢复 <code>(proxied)</code> 与 <code>0</code> 报错且零放宽外网权限。</p>
+      <h3>3. 修复 LuLu 10000 端口 PAC 拦截</h3>
+      <p>LuLu 开启 <code>allowLocalHost=false</code> 时，拦截 Clash Party 本地 PAC（<code>127.0.0.1:10000</code>）会导致 Electron 退回 <code>(direct)</code> 并永久报 <code>net::ERR_INVALID_HANDLE (-5)</code>。只给 Claude GUI 应用放行 <code>127.0.0.1:10000</code>，即可恢复 <code>(proxied)</code> 与 <code>0</code> 报错，且不放宽任何外网权限。</p>
     </td>
   </tr>
   <tr>
     <td width="46%">
-      <h3>4. 30 秒只读零泄露审计引擎</h3>
+      <h3>4. 30 秒只读审计</h3>
       <p><code>audit_claude_ip.sh</code> 原生解码 <code>NSKeyedArchiver</code> LuLu plist、校验本地 PAC（<code>--pac-file</code> 或在线 <code>scutil</code>）、巡检 <code>~/Library/Logs/Claude/main.log</code> 中的 <code>[bootPreconnect]</code> 与 <code>ERR_INVALID_HANDLE</code>，并执行隔离 <code>curl -q --noproxy ''</code> 探针。退出码：<code>0</code> 通过、<code>1</code> 失败、<code>2</code> 参数错误、<code>3</code> 待人工核验。</p>
     </td>
     <td width="54%">
@@ -172,9 +172,9 @@ Overall: UNVERIFIED (pass=4 warn=0 unverified=1 fail=0 skip=5)
 
 | 工具 | 适用范围与隔离路线 | 核心定位 | 能否搭配使用？ |
 |---|---|---|---|
-| `Claude-Gargantua`（本仓库） | 仅 macOS · **免虚拟机宿主机原生路线（No-VM）**（Desktop + Duet + CLI） | 端到端 Agent Skill 与 Claude Code 插件：零 VM 内存/磁盘开销、零环境迁移、四层 fail-closed 加固、30 秒只读审计与逐层回滚 | 核心原生 macOS 护盾 |
-| [Lee-xeo/Claude-Cage](https://github.com/Lee-xeo/Claude-Cage) | 跨平台（macOS/Linux/Windows）· **轻量 Debian 13 虚拟机** | 在轻量虚拟机内运行 Claude Code 的隔离沙箱与多账号工作台 | 互补路线：需要跨平台 VM 隔离或多账号虚拟机环境可选 Claude-Cage；希望在 macOS 宿主机零 VM 开销原生运行 Desktop/Duet/CLI 可选 Claude-Gargantua |
-| [Ajax-1/claude-leak-check](https://github.com/Ajax-1/claude-leak-check) | macOS + 基础 Windows | 本地只读体检仪与离线 HTML 报告（27 项关联域名与 IP 检查、WebRTC、LuLu 核验） | 强烈推荐搭配：加固后用它复检出口 |
+| `Claude-Gargantua`（本仓库） | 仅 macOS · **免虚拟机宿主机原生路线（No-VM）**（Desktop + Duet + CLI） | Agent Skill 与 Claude Code 插件：直接在 macOS 上做四层 fail-closed 加固、30 秒只读审计与逐层回滚，不开虚拟机也不迁环境 | 核心原生 macOS 护盾 |
+| [Lee-xeo/Claude-Cage](https://github.com/Lee-xeo/Claude-Cage) | 跨平台（macOS/Linux/Windows）· **轻量 Debian 13 虚拟机** | 在轻量虚拟机内运行 Claude Code 的隔离沙箱与多账号工作台 | 互补路线：需要跨平台 VM 隔离或多账号虚拟机环境可选 Claude-Cage；希望在 macOS 宿主机不开虚拟机直接运行 Desktop/Duet/CLI 可选 Claude-Gargantua |
+| [Ajax-1/claude-leak-check](https://github.com/Ajax-1/claude-leak-check) | macOS + 基础 Windows | 本地只读体检仪与离线 HTML 报告（27 项关联域名与 IP 检查、WebRTC、LuLu 核验） | 建议搭配：加固后用来复检出口 |
 | [cso1z/claude-ip-guard](https://github.com/cso1z/claude-ip-guard) | Claude Code CLI Hook | 仅在 Claude Code CLI 会话启动与提示词提交时查 IP | 可选叠加：不管理 Clash Party 或系统防火墙规则 |
 
 ## 官方软件与校验
@@ -206,7 +206,7 @@ Overall: UNVERIFIED (pass=4 warn=0 unverified=1 fail=0 skip=5)
 <details>
 <summary>LuLu 与 Clash Party PAC 关键坑点（<code>127.0.0.1:10000</code> 与 <code>net::ERR_INVALID_HANDLE</code>）</summary>
 
-当 LuLu 设置 `allowLocalHost: false` 且 Clash Party 使用 macOS 系统 PAC（`http://127.0.0.1:10000/pac`）时，LuLu 会拦截 Chromium/Electron/CFNetwork 拉取本地 PAC 文件，导致 `Claude.app` 退回 `(direct)`（`[bootPreconnect] proxy ... (direct)`），随后命中 LuLu `*:* -> Block` 并永久报 `net::ERR_INVALID_HANDLE`（`errorCode: -5`）。精准根治方案（零放宽外网权限）：保持 `allowLocalHost: false`、`*:* -> Block` 与 `127.0.0.1:17896 -> Allow`，仅为 `Claude`（`com.anthropic.claudefordesktop`）、`Claude Helper`（`com.anthropic.claudefordesktop.helper`）与 `Claude Duet`（`com.anthropic.aibo.macOS`）增加精确规则 `127.0.0.1:10000 -> Allow`。`claude` CLI 直接读取 `~/.claude/settings.json` 中的 `HTTP_PROXY`/`HTTPS_PROXY`，不受 `10000` 端口影响。
+当 LuLu 设置 `allowLocalHost: false` 且 Clash Party 使用 macOS 系统 PAC（`http://127.0.0.1:10000/pac`）时，LuLu 会拦截 Chromium/Electron/CFNetwork 拉取本地 PAC 文件，导致 `Claude.app` 退回 `(direct)`（`[bootPreconnect] proxy ... (direct)`），随后命中 LuLu `*:* -> Block` 并永久报 `net::ERR_INVALID_HANDLE`（`errorCode: -5`）。修复方式（不放宽外网权限）：保持 `allowLocalHost: false`、`*:* -> Block` 与 `127.0.0.1:17896 -> Allow`，只给 `Claude`（`com.anthropic.claudefordesktop`）、`Claude Helper`（`com.anthropic.claudefordesktop.helper`）与 `Claude Duet`（`com.anthropic.aibo.macOS`）增加精确规则 `127.0.0.1:10000 -> Allow`。`claude` CLI 直接读取 `~/.claude/settings.json` 中的 `HTTP_PROXY`/`HTTPS_PROXY`，不受 `10000` 端口影响。
 
 </details>
 

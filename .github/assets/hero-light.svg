@@ -40,6 +40,6 @@
   <!-- Golden amber horizon divider -->
   <rect x="424" y="128" width="72" height="3" rx="1.5" fill="url(#amberLight)"/>
 
-  <!-- Interstellar tagline -->
-  <text x="460" y="164" text-anchor="middle" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20.5" font-weight="400">Not even light — or your home IP — escapes the event horizon.</text>
+  <!-- Tagline -->
+  <text x="460" y="164" text-anchor="middle" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20.5" font-weight="400">Light can't escape. Neither does your home IP.</text>
 </svg>

@@ -521,7 +521,61 @@ class TestAuditClaudeIp(unittest.TestCase):
             self.assertEqual(fx.run_audit("--offline", "--json").returncode, 0)
 
             fx.set_listener_state(listening=False)
-            self.assertEqual(fx.run_audit("--offline", "--json").returncode, 1)
+            res_down = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_down.returncode, 1)
+            listener_chk = next(c for c in json.loads(res_down.stdout)["checks"] if c["id"] == "listener")
+            self.assertEqual(listener_chk["details"].get("reason"), "no_matching_socket")
+
+    def test_netstat_empty_stdout_command_error_and_outer_shell_capture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+
+            # 1. Simulated empty-stdout netstat (exit 0, 0 bytes) -> distinct empty_output reason
+            make_executable(fx.netstat_stub, "#!/usr/bin/env sh\nexit 0\n")
+            res_empty = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_empty.returncode, 1)
+            chk_empty = next(c for c in json.loads(res_empty.stdout)["checks"] if c["id"] == "listener")
+            self.assertEqual(chk_empty["status"], "fail")
+            self.assertEqual(chk_empty["details"].get("reason"), "empty_output")
+            self.assertIn("empty output", chk_empty["summary"])
+
+            # 2. Simulated non-zero exit -> distinct command_failed reason with returncode
+            make_executable(fx.netstat_stub, "#!/usr/bin/env sh\nexit 42\n")
+            res_err = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_err.returncode, 1)
+            chk_err = next(c for c in json.loads(res_err.stdout)["checks"] if c["id"] == "listener")
+            self.assertEqual(chk_err["status"], "fail")
+            self.assertEqual(chk_err["details"].get("reason"), "command_failed")
+            self.assertEqual(chk_err["details"].get("returncode"), 42)
+
+            # 3. Missing netstat binary -> distinct command_not_found reason
+            res_missing = fx.run_audit(
+                "--offline",
+                "--json",
+                extra_env={"AUDIT_NETSTAT_CMD": str(Path(tmp) / "nonexistent-netstat")},
+            )
+            self.assertEqual(res_missing.returncode, 1)
+            chk_missing = next(c for c in json.loads(res_missing.stdout)["checks"] if c["id"] == "listener")
+            self.assertEqual(chk_missing["status"], "fail")
+            self.assertEqual(chk_missing["details"].get("reason"), "command_not_found")
+
+            # 4. Outer-shell capture prevents Homebrew python3 subprocess empty-stdout false FAIL:
+            # First call (outer shell) returns valid macOS listener; any second call (Python subprocess) returns empty.
+            marker = Path(tmp) / "netstat-called"
+            make_executable(
+                fx.netstat_stub,
+                "#!/usr/bin/env sh\n"
+                f"if [ ! -f '{marker}' ]; then\n"
+                f"  : > '{marker}'\n"
+                f"  printf 'tcp4 0 0 127.0.0.1.{fx.port} *.* LISTEN\\n'\n"
+                "fi\n"
+                "exit 0\n",
+            )
+            res_shell = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_shell.returncode, 0, res_shell.stderr + res_shell.stdout)
+            chk_shell = next(c for c in json.loads(res_shell.stdout)["checks"] if c["id"] == "listener")
+            self.assertEqual(chk_shell["status"], "pass")
+            self.assertTrue(chk_shell["details"].get("listening"))
 
     def test_lulu_native_devid_conflicts_global_allowlist_and_static_json_rejection(self):
         with tempfile.TemporaryDirectory() as tmp:

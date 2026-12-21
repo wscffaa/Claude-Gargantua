@@ -17,22 +17,22 @@
 
 ## 绝不读取、打印、记录或修改的内容
 
-- **零凭据与密钥接触**：`audit_claude_ip.sh` 与 Skill 绝不读取、打印、记录或传输 API Key（`ANTHROPIC_API_KEY`）、认证令牌、代理账号密码、浏览器 Cookie、订阅链接或节点名称。
-- **零原始诊断泄露**：`--json` 与文本报告仅输出严格脱敏的布尔值、计数与枚举（`schemaVersion: 1`），绝不回显原始代理 URL、`NO_PROXY` 主机名、LuLu 活动 profile 名称、原始 `curl` stderr、原始 `main.log` 内容或用户 IP。
-- **零提权操作**：`audit_claude_ip.sh` 绝不调用 `sudo` 且零磁盘写入；遇 root 权限 LuLu 文件不可读时返回退出码 `3`（`unverified`），绝不强行提权或伪造通过。
-- **零无关改动与零遥测**：绝不修改无关 macOS 应用、系统文件、SSH 密钥或 Shell 配置，工具本身不含任何埋点或上报请求。
+- 不接触凭据与密钥：`audit_claude_ip.sh` 与 Skill 绝不读取、打印、记录或传输 API Key（`ANTHROPIC_API_KEY`）、认证令牌、代理账号密码、浏览器 Cookie、订阅链接或节点名称。
+- 不泄露原始诊断信息：`--json` 与文本报告仅输出严格脱敏的布尔值、计数与枚举（`schemaVersion: 1`），绝不回显原始代理 URL、`NO_PROXY` 主机名、LuLu 活动 profile 名称、原始 `curl` stderr、原始 `main.log` 内容或用户 IP。
+- 不做提权操作：`audit_claude_ip.sh` 绝不调用 `sudo` 且不写磁盘；遇 root 权限 LuLu 文件不可读时返回退出码 `3`（`unverified`），绝不强行提权或伪造通过。
+- 不动无关宿主配置且无遥测：绝不修改无关 macOS 应用、系统文件、SSH 密钥或 Shell 配置，工具本身不含任何埋点或上报请求。
 
 ## 必须由人工完成的系统授权门禁
 
-- **macOS Network Extension 授权**：在 **系统设置 → 通用 → 登录项与扩展** 中批准 LuLu 网络扩展必须由用户本人点击完成。
-- **严禁绕过系统安全机制**：`Claude-Gargantua` 绝不关闭 macOS SIP、Gatekeeper、代码签名校验或 TCC 权限控制。
+- macOS Network Extension 授权：在 **系统设置 → 通用 → 登录项与扩展** 中批准 LuLu 网络扩展必须由用户本人点击完成。
+- 严禁绕过系统安全机制：`Claude-Gargantua` 绝不关闭 macOS SIP、Gatekeeper、代码签名校验或 TCC 权限控制。
 
 ## 逐层独立回滚
 
 每一层均可独立撤回，不影响 macOS 其余网络功能：
 
-1. **第 1 层（Clash Party）**：在 Clash Party 中解绑本地覆写并关闭系统代理 PAC，重载配置即可恢复。
-2. **第 2 层（`~/.claude/settings.json`）**：从 `~/.claude/settings.json.bak.<TIMESTAMP>` 恢复，或仅删除 `env` 中上述 6 个代理键。
-3. **第 3 层（LuLu）**：在 LuLu → **Rules** 中删除 Anthropic `Q6L2SF6YDW` 签名规则与 2 条目录兜底规则，按需恢复 `allowLocalHost`。
+1. 第 1 层（Clash Party）：在 Clash Party 中解绑本地覆写并关闭系统代理 PAC，重载配置即可恢复。
+2. 第 2 层（`~/.claude/settings.json`）：从 `~/.claude/settings.json.bak.<TIMESTAMP>` 恢复，或仅删除 `env` 中上述 6 个代理键。
+3. 第 3 层（LuLu）：在 LuLu → **Rules** 中删除 Anthropic `Q6L2SF6YDW` 签名规则与 2 条目录兜底规则，按需恢复 `allowLocalHost`。
 
 完整分步回滚与排错命令详见 [skills/claude-ip-shield/references/rollback-and-troubleshooting.md](skills/claude-ip-shield/references/rollback-and-troubleshooting.md)。

@@ -2,6 +2,16 @@
 
 All notable changes to `Claude-Gargantua` (formerly `claude-ip-shield`) are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-21
+
+### Fixed
+
+- Fixed a false `FAIL` on the `listener` check in `skills/claude-ip-shield/scripts/audit_claude_ip.sh` when running under Homebrew `python3` on macOS, where `subprocess.run(["netstat", "-an", "-p", "tcp"])` could silently return `0` bytes with exit code `0`. The script now captures loopback `LISTEN` lines from `netstat` in the outer shell, falls back cleanly when needed, and distinguishes `command_not_found`, `command_failed`, `empty_output`, and `no_matching_socket` in JSON details, with regression tests in `tests/test_audit_claude_ip.py`.
+
+### Changed
+
+- Rewrote README, SAFETY, architecture docs, skill guides, hero SVGs, and `.github/social-preview.png` into plain, direct engineering prose in both English and Chinese (replacing the em-dash tagline and promotional phrasing while preserving all technical and security contracts).
+
 ## [1.2.0] - 2026-12-21
 
 ### Changed

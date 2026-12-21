@@ -59,7 +59,7 @@ In LuLu v4.6.0, missing `allowLocalHost` defaults to `true`, and both `allowLoca
 
 When LuLu sets `allowLocalHost = false` and Clash Party uses macOS System Proxy in PAC mode (`http://127.0.0.1:10000/pac`), LuLu blocks Chromium/Electron/CFNetwork from fetching the local PAC script. Without PAC access, `Claude.app` falls back to `(direct)` (`[bootPreconnect] proxy for https://claude.ai resolved in ... ms (direct)`), hits LuLu's `*:* -> Block` rule, and fails permanently with `net::ERR_INVALID_HANDLE` (`errorCode: -5`).
 
-**Surgical root fix (zero leak widening):** keep `allowLocalHost = false`, `*:* -> Block`, and `127.0.0.1:17896 -> Allow`, and add an exact `127.0.0.1:10000 -> Allow` rule **ONLY** for the GUI apps that read macOS system PAC (`com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, and `com.anthropic.aibo.macOS` when `Claude Duet.app` is installed). Do **not** add port `10000` to `com.anthropic.claude-code` (CLI reads `HTTP_PROXY`/`HTTPS_PROXY` directly from `~/.claude/settings.json`), `ShipIt`, `chrome_crashpad_handler`, or any directory fallback rule.
+**Fix (without widening external access):** keep `allowLocalHost = false`, `*:* -> Block`, and `127.0.0.1:17896 -> Allow`, and add an exact `127.0.0.1:10000 -> Allow` rule **ONLY** for the GUI apps that read macOS system PAC (`com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, and `com.anthropic.aibo.macOS` when `Claude Duet.app` is installed). Do **not** add port `10000` to `com.anthropic.claude-code` (CLI reads `HTTP_PROXY`/`HTTPS_PROXY` directly from `~/.claude/settings.json`), `ShipIt`, `chrome_crashpad_handler`, or any directory fallback rule.
 
 ### Anthropic PBC (`Q6L2SF6YDW`) Identities + Two Block-Only Directory Fallbacks
 
