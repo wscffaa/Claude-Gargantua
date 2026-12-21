@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="340" viewBox="0 0 920 340">
+  <defs>
+    <marker id="arrRoseD" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 8 5 L 0 9 z" fill="#FB7185"/>
+    </marker>
+    <marker id="arrGreenD" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 8 5 L 0 9 z" fill="#34D399"/>
+    </marker>
+  </defs>
+
+  <rect width="920" height="340" rx="14" fill="#0D1117" stroke="#30363D" stroke-width="1.2"/>
+  <text x="28" y="34" fill="#8B949E" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="12" font-weight="600" letter-spacing="1.2">LULU allowLocalHost=false + CLASH PARTY PAC (127.0.0.1:10000) · SURGICAL ROOT FIX</text>
+
+  <!-- LEFT: BEFORE -->
+  <g transform="translate(28, 52)">
+    <rect x="0" y="0" width="418" height="260" rx="12" fill="#161B22" stroke="#FB7185" stroke-opacity="0.6" stroke-width="1.4"/>
+    <rect x="16" y="16" width="84" height="24" rx="6" fill="#4C0519"/>
+    <text x="58" y="32" text-anchor="middle" fill="#FDA4AF" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="11.5" font-weight="700">BEFORE</text>
+    <text x="112" y="33" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="600">Missing 127.0.0.1:10000 Allow</text>
+
+    <rect x="16" y="54" width="386" height="44" rx="8" fill="#0D1117" stroke="#30363D"/>
+    <text x="28" y="73" fill="#E6EDF3" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="11.5">1. Claude fetches http://127.0.0.1:10000/pac</text>
+    <text x="28" y="90" fill="#FB7185" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="11">LuLu allowLocalHost=false blocks PAC fetch</text>
+
+    <path d="M 209 98 L 209 116" fill="none" stroke="#FB7185" stroke-width="1.6" marker-end="url(#arrRoseD)"/>
+
+    <rect x="16" y="120" width="386" height="48" rx="8" fill="#0D1117" stroke="#30363D"/>
+    <text x="28" y="139" fill="#E6EDF3" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="11.5">2. Electron falls back to direct egress</text>
+    <text x="28" y="157" fill="#FCD34D" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="10.8">[bootPreconnect] proxy ... resolved (direct)</text>
+
+    <path d="M 209 168 L 209 186" fill="none" stroke="#FB7185" stroke-width="1.6" marker-end="url(#arrRoseD)"/>
+
+    <rect x="16" y="190" width="386" height="54" rx="8" fill="#2A0B14" stroke="#FB7185" stroke-opacity="0.55"/>
+    <text x="28" y="211" fill="#FDA4AF" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="12" font-weight="700">3. Hits LuLu *:* -&gt; Block</text>
+    <text x="28" y="231" fill="#FECDD3" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="11.5">net::ERR_INVALID_HANDLE (errorCode: -5)</text>
+  </g>
+
+  <!-- RIGHT: AFTER -->
+  <g transform="translate(474, 52)">
+    <rect x="0" y="0" width="418" height="260" rx="12" fill="#161B22" stroke="#34D399" stroke-opacity="0.65" stroke-width="1.4"/>
+    <rect x="16" y="16" width="76" height="24" rx="6" fill="#064E3B"/>
+    <text x="54" y="32" text-anchor="middle" fill="#6EE7B7" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="11.5" font-weight="700">AFTER</text>
+    <text x="104" y="33" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="600">Surgical 127.0.0.1:10000 Allow</text>
+
+    <rect x="16" y="54" width="386" height="44" rx="8" fill="#0D1117" stroke="#30363D"/>
+    <text x="28" y="73" fill="#34D399" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="11.5">1. Allow 127.0.0.1:10000 (GUI apps ONLY)</text>
+    <text x="28" y="90" fill="#8B949E" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="10.8">Claude · Claude Helper · Claude Duet (Aibo)</text>
+
+    <path d="M 209 98 L 209 116" fill="none" stroke="#34D399" stroke-width="1.6" marker-end="url(#arrGreenD)"/>
+
+    <rect x="16" y="120" width="386" height="48" rx="8" fill="#0D1117" stroke="#30363D"/>
+    <text x="28" y="139" fill="#E6EDF3" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="11.5">2. PAC returns PROXY 127.0.0.1:17896</text>
+    <text x="28" y="157" fill="#34D399" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="10.8">[bootPreconnect] proxy ... resolved (proxied)</text>
+
+    <path d="M 209 168 L 209 186" fill="none" stroke="#34D399" stroke-width="1.6" marker-end="url(#arrGreenD)"/>
+
+    <rect x="16" y="190" width="386" height="54" rx="8" fill="#052E24" stroke="#34D399" stroke-opacity="0.55"/>
+    <text x="28" y="211" fill="#6EE7B7" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="12" font-weight="700">3. Zero leak widening · 0 errors</text>
+    <text x="28" y="231" fill="#A7F3D0" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="11">allowLocalHost=false · *:* Block · CLI untouched</text>
+  </g>
+</svg>

@@ -2,6 +2,24 @@
 
 All notable changes to `claude-ip-shield` are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-21
+
+### Added
+
+- Generic fail-closed Clash Party PAC template (`skills/claude-ip-shield/templates/clash-party.pac`, served at `http://127.0.0.1:10000/pac`) keeping loopback/private networks `DIRECT` while routing 18 Anthropic, Claude Desktop, Claude Duet, OAuth, compliance, and FCM endpoints strictly to `PROXY 127.0.0.1:17896` with zero `DIRECT` fallback.
+- Full macOS coverage for **Claude Duet** (`/Applications/Claude Duet.app/Contents/MacOS/Aibo`, `com.anthropic.aibo.macOS`, `Q6L2SF6YDW`) across Clash Party overrides (`Aibo` QUIC block + process route), `lulu-rules.template.json`, and `audit_claude_ip.sh`.
+- Read-only `pac` (`--pac-port`, `--pac-url`, `--pac-file`, macOS `scutil --proxy`) and optional `claude_desktop_log` (`--claude-log`, `[bootPreconnect]` mode + `ERR_INVALID_HANDLE` counter) checks in `audit_claude_ip.sh`, plus deterministic offline unit tests in `tests/test_audit_claude_ip.py`.
+- Dedicated `SAFETY.md` and `SAFETY.zh.md` operational safety and rollback boundaries (separate from `SECURITY.md` and `CODE_OF_CONDUCT.md`).
+- Flagship README redesign with copyable AI Agent prompt, harmonized `flat-square` badges, Discussions link, and dual-theme SVG showcase cards (`claude-family-{dark,light}.svg`, `before-after-pac-{dark,light}.svg`).
+
+### Fixed
+
+- Documented and audited the surgical LuLu `127.0.0.1:10000 -> Allow` root fix for `com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, and `com.anthropic.aibo.macOS` when `allowLocalHost=false` is combined with Clash Party system PAC, preventing `Claude.app` from falling back to `(direct)` and failing with `net::ERR_INVALID_HANDLE` (`errorCode: -5`) without widening external access or touching `com.anthropic.claude-code`.
+
+### Changed
+
+- Bumped `actions/setup-node` in CI and Release workflows from `v7.0.0` to `v7.2.0` (`8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`, aligned with Dependabot PR #1).
+
 ## [1.0.0] - 2026-12-08
 
 ### Added

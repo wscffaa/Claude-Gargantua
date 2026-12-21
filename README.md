@@ -5,23 +5,25 @@
     <img alt="claude-ip-shield — macOS Only 4-Layer Fail-Closed IP Shield" src=".github/assets/hero-dark.svg" width="780" />
   </picture>
 
-  <p><strong>macOS Only</strong> four-layer fail-closed IP leak shield for Claude Desktop &amp; Claude Code CLI.</p>
+  <p><strong>Never leak your home IP to Claude on macOS — Desktop, Duet &amp; CLI locked fail-closed.</strong></p>
 
   <p>
-    <a href="https://github.com/wscffaa/claude-ip-shield/actions/workflows/test-skill.yml"><img alt="CI" src="https://github.com/wscffaa/claude-ip-shield/actions/workflows/test-skill.yml/badge.svg" /></a>
+    <a href="https://github.com/wscffaa/claude-ip-shield/actions/workflows/test-skill.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/wscffaa/claude-ip-shield/test-skill.yml?style=flat-square&label=CI" /></a>
     <a href="https://github.com/wscffaa/claude-ip-shield/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wscffaa/claude-ip-shield?style=flat-square&color=10B981&label=release" /></a>
     <img alt="Platform: macOS Only" src="https://img.shields.io/badge/platform-macOS%20Only-111827?style=flat-square&logo=apple&logoColor=white" />
     <img alt="Stack: Clash Party + LuLu v4.6+" src="https://img.shields.io/badge/stack-Clash%20Party%20%2B%20LuLu%20v4.6%2B-0EA5E9?style=flat-square" />
+    <a href="https://github.com/wscffaa/claude-ip-shield/discussions"><img alt="Discussions" src="https://img.shields.io/github/discussions/wscffaa/claude-ip-shield?style=flat-square&color=6366F1&label=discussions" /></a>
     <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-38BDF8?style=flat-square" /></a>
   </p>
 
   <p>
     <a href="#quick-start">Quick Start</a> ·
-    <a href="#live-audit-demo">Audit Demo</a> ·
-    <a href="#four-layer-fail-closed-architecture">Architecture</a> ·
+    <a href="#feature-showcase">Showcase</a> ·
+    <a href="#four-layer-fail-closed-contract">Architecture</a> ·
     <a href="#how-it-compares">Compare</a> ·
     <a href="#official-software--verification">Software</a> ·
-    <a href="#faq-safety--troubleshooting">FAQ</a>
+    <a href="#faq-safety--troubleshooting">FAQ</a> ·
+    <strong>English</strong> | <a href="README.zh.md">简体中文</a>
   </p>
 </div>
 
@@ -31,28 +33,25 @@ English | [中文](README.zh.md)
 
 > [!IMPORTANT]
 >
-> **macOS Only · Clash Party ONLY · Fail-Closed (`REJECT`, never `DIRECT`).** This skill hardens Claude Desktop and Claude Code CLI exclusively with **Clash Party** and **LuLu Firewall (v4.6.0+ passive mode)**. Untested proxy clients and Proxifier are intentionally excluded.
-
-## Why Residential IP + TUN Still Leaks
-
-- Switching Clash Party to Direct or Global mode can route Claude traffic straight through your local ISP interface.
-- Upstream residential node outages silently fall back to direct egress unless the proxy group terminates with `REJECT`.
-- Chromium/Electron uses QUIC (UDP/443) and background helpers (`ShipIt`, `chrome_crashpad_handler`) that bypass shell proxy variables.
-- Cold-start windows on boot or wake let Claude connect before proxy rules attach unless an OS-level Network Extension firewall enforces per-signature rules.
+> **macOS Only · Clash Party ONLY · Fail-Closed (`REJECT`, never `DIRECT`).** Hardens Claude Desktop, Claude Duet (`Aibo`), and Claude Code CLI exclusively with **Clash Party** (`127.0.0.1:17896` + fail-closed PAC on `127.0.0.1:10000`) and **LuLu Firewall (v4.6.0+ passive mode)**. Review [SAFETY.md](SAFETY.md) before modifying any host setting.
 
 ## Quick Start
 
-### Option 1: Cross-Host Agent Skill (`skills.sh`)
+### Paste This to Your AI Agent
 
-Works across Claude Code, Codex, Antigravity, Cursor, and OpenCode:
+Works in Claude Code, Codex, Antigravity, Cursor, and OpenCode — starts read-only, backs up every file, and asks before any write:
+
+```text
+Install wscffaa/claude-ip-shield, run skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline first (read-only), summarize any gaps across Clash Party, ~/.claude/settings.json, LuLu (including 127.0.0.1:10000 for Claude Desktop/Duet), and walk me through guided setup one layer at a time with explicit confirmation before any change.
+```
+
+### Option 1: Cross-Host Agent Skill (`skills.sh`)
 
 ```sh
 npx skills add wscffaa/claude-ip-shield
 ```
 
 ### Option 2: Native Claude Code Plugin Marketplace
-
-Install directly inside Claude Code:
 
 ```text
 /plugin marketplace add wscffaa/claude-ip-shield
@@ -61,62 +60,115 @@ Install directly inside Claude Code:
 
 ### Option 3: 30-Second Read-Only Audit
 
-Run the bundled read-only audit script before touching any host configuration (zero writes; never prints API keys, proxy credentials, `NO_PROXY` hostnames, active profile names, raw `curl` stderr, or user IPs):
+Run the bundled read-only audit script before touching any host configuration (zero writes; zero secrets, credentials, `NO_PROXY` hostnames, profile names, raw `curl` stderr, or user IPs printed):
 
 ```sh
 ./skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline
 ```
 
-## Live Audit Demo
+## Feature Showcase
 
-<div align="center">
-  <img alt="claude-ip-shield read-only terminal audit demo" src=".github/assets/audit-demo.gif" width="820" />
-</div>
-
-Exit codes: `0` = all checks verified pass, `1` = one or more checks failed, `2` = invalid CLI arguments, `3` = no failures detected but root-owned LuLu files are `unverified` (verify manually in the LuLu UI).
+<table>
+  <tr>
+    <td width="54%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset=".github/assets/architecture-dark.svg" />
+        <source media="(prefers-color-scheme: light)" srcset=".github/assets/architecture-light.svg" />
+        <img alt="Four-layer fail-closed architecture" src=".github/assets/architecture-dark.svg" width="100%" />
+      </picture>
+    </td>
+    <td width="46%">
+      <h3>1. Four-Layer Fail-Closed Shield</h3>
+      <p>Pins Claude traffic to a dedicated loopback listener (<code>127.0.0.1:17896</code>, <code>udp: false</code>) backed by a <code>REJECT</code>-terminated fallback group and a fail-closed local PAC (<code>http://127.0.0.1:10000/pac</code>). Even if you switch Clash Party to Global or Direct mode or every residential node drops, traffic fails closed instead of leaking over your ISP.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="46%">
+      <h3>2. Full macOS Claude Family</h3>
+      <p>Protects <strong>Claude Desktop</strong> (<code>com.anthropic.claudefordesktop</code>), <strong>Claude Helper</strong> (<code>com.anthropic.claudefordesktop.helper</code>), <strong>Claude Duet (<code>Aibo</code>)</strong> (<code>com.anthropic.aibo.macOS</code>), and <strong>Claude Code CLI</strong> (<code>com.anthropic.claude-code</code>) by Apple TeamID (<code>Q6L2SF6YDW</code>), while blocking <code>ShipIt</code>, <code>chrome_crashpad_handler</code>, and 2 directory fallbacks <code>*:*</code>.</p>
+    </td>
+    <td width="54%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset=".github/assets/claude-family-dark.svg" />
+        <source media="(prefers-color-scheme: light)" srcset=".github/assets/claude-family-light.svg" />
+        <img alt="Full macOS Claude family coverage" src=".github/assets/claude-family-dark.svg" width="100%" />
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td width="54%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset=".github/assets/before-after-pac-dark.svg" />
+        <source media="(prefers-color-scheme: light)" srcset=".github/assets/before-after-pac-light.svg" />
+        <img alt="Before and after LuLu port 10000 PAC fix" src=".github/assets/before-after-pac-dark.svg" width="100%" />
+      </picture>
+    </td>
+    <td width="46%">
+      <h3>3. Surgical LuLu Port 10000 PAC Fix</h3>
+      <p>Under LuLu <code>allowLocalHost=false</code>, blocking Clash Party's local PAC (<code>127.0.0.1:10000</code>) makes Electron fall back to <code>(direct)</code> and fail permanently with <code>net::ERR_INVALID_HANDLE (-5)</code>. Allowing exact <code>127.0.0.1:10000</code> ONLY for Claude GUI apps restores <code>(proxied)</code> with <code>0</code> errors and zero leak widening.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="46%">
+      <h3>4. Read-Only Zero-Leak Audit</h3>
+      <p><code>audit_claude_ip.sh</code> decodes native <code>NSKeyedArchiver</code> LuLu plists, validates local PAC (<code>--pac-file</code> or live <code>scutil</code>), inspects <code>~/Library/Logs/Claude/main.log</code> for <code>[bootPreconnect]</code> and <code>ERR_INVALID_HANDLE</code>, and runs isolated <code>curl -q --noproxy ''</code> probes. Exits <code>0</code> pass, <code>1</code> fail, <code>2</code> bad args, <code>3</code> unverified.</p>
+    </td>
+    <td width="54%">
+      <img alt="claude-ip-shield read-only terminal audit demo" src=".github/assets/audit-demo.gif" width="100%" />
+    </td>
+  </tr>
+</table>
 
 <details>
-<summary>Inspect raw sanitized text output &amp; <code>--json</code> schema notes</summary>
+<summary>Inspect raw sanitized audit output &amp; <code>--json</code> schema notes</summary>
 
 ```text
-claude-ip-shield audit (port=17896, offline=true)
+claude-ip-shield audit (port=17896, pacPort=10000, offline=true)
   [PASS      ] software: All core applications detected
   [PASS      ] listener: Dedicated loopback listener active on 127.0.0.1:17896
   [PASS      ] settings: All 4 proxy keys pinned to loopback port 17896 with safe IPv4/IPv6 loopback NO_PROXY
   [PASS      ] lulu_preferences: LuLu active passive mode verified (disabled=false, passiveMode=true, action=0, rules=0, allowLocalHost=false, useAllowList=false)
-  [UNVERIFIED] lulu_rules: LuLu rules plist requires root to read; verify the 5 Anthropic Q6L2SF6YDW rules and 2 block-only directory fallbacks in LuLu UI
+  [UNVERIFIED] lulu_rules: LuLu rules plist requires root to read; verify the Anthropic Q6L2SF6YDW rules and 2 block-only directory fallbacks in LuLu UI
+  [SKIP      ] pac: Skipped live PAC check in --offline mode (pass --pac-file to audit a local PAC file)
+  [SKIP      ] claude_desktop_log: Claude Desktop main.log not found; skipped log health check
   [SKIP      ] probe_claude_trace: Skipped in --offline mode
   [SKIP      ] probe_anthropic_api: Skipped in --offline mode
   [SKIP      ] probe_siftscience: Skipped in --offline mode
-Overall: UNVERIFIED (pass=4 warn=0 unverified=1 fail=0 skip=3)
+Overall: UNVERIFIED (pass=4 warn=0 unverified=1 fail=0 skip=5)
 ```
 
-Pass `--json` for compact machine-readable output (`schemaVersion: 1`, strictly sanitized booleans/counts/enums with zero raw proxy URLs, credentials, or profile names).
+Pass `--json` for compact machine-readable output (`schemaVersion: 1`, strictly sanitized booleans/counts/enums with zero raw proxy URLs, credentials, log lines, or profile names).
 
 </details>
 
-## Four-Layer Fail-Closed Architecture
+## Supported Apps & Agent Hosts
 
-<div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/architecture-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/architecture-light.svg" />
-    <img alt="Four-layer fail-closed architecture for claude-ip-shield" src=".github/assets/architecture-dark.svg" width="880" />
-  </picture>
-</div>
+<p>
+  <img alt="Clash Party" src="https://img.shields.io/badge/Clash%20Party-supported-10B981?style=flat-square" />
+  <img alt="LuLu v4.6+" src="https://img.shields.io/badge/LuLu-v4.6%2B%20Passive-0EA5E9?style=flat-square" />
+  <img alt="Claude Desktop" src="https://img.shields.io/badge/Claude%20Desktop-protected-111827?style=flat-square" />
+  <img alt="Claude Duet" src="https://img.shields.io/badge/Claude%20Duet%20(Aibo)-protected-6366F1?style=flat-square" />
+  <img alt="Claude Code CLI" src="https://img.shields.io/badge/Claude%20Code%20CLI-protected-111827?style=flat-square" />
+  <img alt="Codex" src="https://img.shields.io/badge/Codex-skill%20ready-334155?style=flat-square" />
+  <img alt="Antigravity" src="https://img.shields.io/badge/Antigravity-skill%20ready-334155?style=flat-square" />
+  <img alt="Cursor" src="https://img.shields.io/badge/Cursor-skill%20ready-334155?style=flat-square" />
+  <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-skill%20ready-334155?style=flat-square" />
+</p>
+
+## Four-Layer Fail-Closed Contract
 
 | Layer | Component | Enforced Fail-Closed Contract |
 |---|---|---|
-| Layer 1 | Clash Party (`clash-party-override.js` / `+listeners`, `+proxy-groups`, `+rules` YAML) | Dedicated `127.0.0.1:17896` (`udp: false`) pinned to a `fallback` group ending in `REJECT` (`empty-fallback: REJECT`, never `DIRECT`); blocks Claude UDP/443 (QUIC) and routes Claude processes, 6 Anthropic domains, and STUN ports (`3478`, `19302`) |
+| Layer 1 | Clash Party (`clash-party-override.js` / `.yaml` + `clash-party.pac`) | Dedicated `127.0.0.1:17896` (`udp: false`) pinned to a `fallback` group ending in `REJECT` (`empty-fallback: REJECT`, never `DIRECT`); blocks Claude/Aibo UDP/443 (QUIC); routes Claude processes, Anthropic domains, and STUN ports (`3478`, `19302`); serves fail-closed local PAC (`http://127.0.0.1:10000/pac`) routing 18 Anthropic/OAuth/FCM/compliance endpoints strictly to `PROXY 127.0.0.1:17896` with zero `DIRECT` fallback |
 | Layer 2 | `~/.claude/settings.json` | Pins `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` to `http://127.0.0.1:17896` with unported IPv4/IPv6 loopback (`localhost,127.0.0.1,::1`) and zero `*` or Anthropic domain bypasses |
-| Layer 3 | LuLu v4.6.0+ Passive Mode | `disabled=false`, `passiveMode=true`, `passiveModeAction=0`, `passiveModeRules=0`, `allowLocalHost=false`, `useAllowList=false`; 3 signed IDs (`com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, `com.anthropic.claude-code`) allowed only to `127.0.0.1:17896`; `ShipIt`, `chrome_crashpad_handler`, and 2 directory fallbacks blocked `*:*` |
-| Layer 4 | Read-Only Audit & Browser Check | `audit_claude_ip.sh` decodes native `NSKeyedArchiver` plists, runs isolated `curl -q --noproxy ''` probes, and pairs with `https://ip.net.coffee/claude/` |
+| Layer 3 | LuLu v4.6.0+ Passive Mode | `disabled=false`, `passiveMode=true`, `passiveModeAction=0` (allow unmatched non-Claude apps without pop-ups), `passiveModeRules=0`, `allowLocalHost=false`, `useAllowList=false`; `com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, and (if installed) `com.anthropic.aibo.macOS` allowed ONLY to `127.0.0.1:17896` + `127.0.0.1:10000`; `com.anthropic.claude-code` allowed ONLY to `127.0.0.1:17896`; `ShipIt`, `chrome_crashpad_handler`, and 2 directory fallbacks blocked `*:*` |
+| Layer 4 | Read-Only Audit & Browser Check | `audit_claude_ip.sh` decodes native `NSKeyedArchiver` plists, validates local PAC (`--pac-file` or live `scutil`), inspects `~/Library/Logs/Claude/main.log` (`[bootPreconnect]` / `ERR_INVALID_HANDLE`), runs isolated `curl -q --noproxy ''` probes, and pairs with `https://ip.net.coffee/claude/` |
 
 ## How It Compares
 
 | Tool | Scope | Primary Role | Works Together? |
 |---|---|---|---|
-| `claude-ip-shield` (this repo) | macOS Only (Desktop + CLI) | End-to-end Agent Skill & Claude Code plugin: guided install, 4-layer fail-closed hardening, read-only audit, and rollback | Core shield |
+| `claude-ip-shield` (this repo) | macOS Only (Desktop + Duet + CLI) | End-to-end Agent Skill & Claude Code plugin: guided install, 4-layer fail-closed hardening, read-only audit, and rollback | Core shield |
 | [Ajax-1/claude-leak-check](https://github.com/Ajax-1/claude-leak-check) | macOS + basic Windows | Read-only local diagnostic & HTML report (27 related domains & IP checks, WebRTC, LuLu check) | Yes — pair it for diagnostics after hardening |
 | [cso1z/claude-ip-guard](https://github.com/cso1z/claude-ip-guard) | Claude Code CLI hook | Session-start & pre-prompt IP geolocation checks inside Claude Code CLI only | Optional — does not enforce Clash Party or OS firewall rules |
 
@@ -142,7 +194,14 @@ Real browser egress check: [ip.net.coffee/claude/](https://ip.net.coffee/claude/
 <details>
 <summary>Safety guardrails &amp; independent layer-by-layer rollback</summary>
 
-Every agent workflow starts with read-only `audit_claude_ip.sh`, backs up target files, displays the exact diff, and asks for explicit confirmation before any write. LuLu's macOS Network Extension approval in System Settings is always clicked by the human user. Every layer reverts independently; see [skills/claude-ip-shield/references/rollback-and-troubleshooting.md](skills/claude-ip-shield/references/rollback-and-troubleshooting.md) and [skills/claude-ip-shield/references/architecture-and-layers.md](skills/claude-ip-shield/references/architecture-and-layers.md).
+Every agent workflow starts with read-only `audit_claude_ip.sh`, backs up target files, displays the exact diff, and asks for explicit confirmation before any write. LuLu's macOS Network Extension approval in System Settings is always clicked by the human user. Every layer reverts independently; see [SAFETY.md](SAFETY.md), [skills/claude-ip-shield/references/rollback-and-troubleshooting.md](skills/claude-ip-shield/references/rollback-and-troubleshooting.md), and [skills/claude-ip-shield/references/architecture-and-layers.md](skills/claude-ip-shield/references/architecture-and-layers.md).
+
+</details>
+
+<details>
+<summary>Critical LuLu + Clash Party PAC pitfall (<code>127.0.0.1:10000</code> &amp; <code>net::ERR_INVALID_HANDLE</code>)</summary>
+
+When LuLu sets `allowLocalHost: false` and Clash Party uses macOS System PAC (`http://127.0.0.1:10000/pac`), LuLu blocks Chromium/Electron/CFNetwork from fetching the local PAC file. `Claude.app` then falls back to `(direct)` (`[bootPreconnect] proxy ... (direct)`), hits LuLu `*:* -> Block`, and fails permanently with `net::ERR_INVALID_HANDLE` (`errorCode: -5`). The surgical fix keeps `allowLocalHost: false`, `*:* -> Block`, and `127.0.0.1:17896 -> Allow`, and adds exact `127.0.0.1:10000 -> Allow` ONLY for `Claude` (`com.anthropic.claudefordesktop`), `Claude Helper` (`com.anthropic.claudefordesktop.helper`), and `Claude Duet` (`com.anthropic.aibo.macOS`). `claude` CLI is unaffected because it reads `HTTP_PROXY`/`HTTPS_PROXY` directly from `~/.claude/settings.json`.
 
 </details>
 
@@ -153,7 +212,7 @@ Non-root `lsof` cannot see port `17896` because Clash Party TUN runs `mihomo` as
 
 </details>
 
-## Community, Security & License
+## Community, Safety, Security & License
 
-- Read [SECURITY.md](SECURITY.md) for private vulnerability reporting, [CHANGELOG.md](CHANGELOG.md) for release history, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community standards, and [CONTRIBUTING.md](https://github.com/wscffaa/claude-ip-shield/blob/main/CONTRIBUTING.md) for contributor guidelines.
+- Read [SAFETY.md](SAFETY.md) for host-modification boundaries and rollback, [SECURITY.md](SECURITY.md) for private vulnerability reporting, [CHANGELOG.md](CHANGELOG.md) for release history, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community standards, [CONTRIBUTING.md](https://github.com/wscffaa/claude-ip-shield/blob/main/CONTRIBUTING.md) for contributor guidelines, and join [GitHub Discussions](https://github.com/wscffaa/claude-ip-shield/discussions).
 - Licensed under the [MIT License](LICENSE). This repository provides generic templates and read-only audit tooling only; users are responsible for complying with applicable service terms and local network policies.

@@ -23,7 +23,7 @@ If no backup exists, remove only the 6 proxy keys (`HTTP_PROXY`, `HTTPS_PROXY`, 
 
 ### Rollback Layer 3 (LuLu Firewall Rules)
 
-1. Open LuLu → **Rules** and remove the 5 Anthropic signing-identifier rules (`com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, `com.anthropic.claude-code`, `ShipIt`, `chrome_crashpad_handler`) plus the 2 Claude directory fallback rules.
+1. Open LuLu → **Rules** and remove the Anthropic signing-identifier rules (`com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, `com.anthropic.aibo.macOS` if present, `com.anthropic.claude-code`, `ShipIt`, `chrome_crashpad_handler`) plus the 2 Claude directory fallback rules.
 2. Restore `allowLocalHost` or toggle **Passive Mode** in LuLu → **Preferences** if desired, or quit/uninstall LuLu via its official uninstaller if no longer needed.
 
 ## Common Troubleshooting
@@ -39,10 +39,16 @@ If no backup exists, remove only the 6 proxy keys (`HTTP_PROXY`, `HTTPS_PROXY`, 
 - Expected fail-closed behavior: if every node in `<YOUR_CLAUDE_FAIL_CLOSED_GROUP>` is unreachable, requests fail rather than leaking directly. Check proxy node health in Clash Party and confirm at least one supported-region node is online.
 - Settings mismatch or override: run `./scripts/audit_claude_ip.sh --offline` to check `~/.claude/settings.json`, and verify no higher-precedence project/local settings or shell `HTTP_PROXY`/`NO_PROXY` exports override it.
 
+### Claude Desktop or Claude Duet fails with `net::ERR_INVALID_HANDLE` (`errorCode: -5`)
+
+- **Root cause**: when LuLu has `allowLocalHost = false` and Clash Party uses macOS System Proxy PAC (`http://127.0.0.1:10000/pac`), LuLu blocks Chromium/Electron/CFNetwork from downloading the local PAC file. `~/Library/Logs/Claude/main.log` shows `[bootPreconnect] proxy for https://claude.ai resolved in ... ms (direct)` followed by `net::ERR_INVALID_HANDLE` (`errorCode: -5`).
+- **Fix (zero leak widening)**: keep `allowLocalHost = false`, `*:* -> Block`, and `127.0.0.1:17896 -> Allow`, and add exact `127.0.0.1:10000 -> Allow` ONLY for `com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, and (if installed) `com.anthropic.aibo.macOS`. Do **not** add `127.0.0.1:10000 -> Allow` to `com.anthropic.claude-code` or `/Applications/Claude.app/*`.
+- **Verify**: restart Claude Desktop and run `./scripts/audit_claude_ip.sh` to confirm `claude_desktop_log` reports `latestBootPreconnectMode: "proxied"` and zero new `ERR_INVALID_HANDLE` errors.
+
 ### Claude Desktop fails to load after enabling LuLu rules
 
-- Confirm `com.anthropic.claudefordesktop` and `com.anthropic.claudefordesktop.helper` each have an **Allow** rule for `127.0.0.1:17896` paired with `*:* -> Block`.
-- Do **not** add `127.0.0.1:17896 -> Allow` to `/Applications/Claude.app/*` (keep directory fallbacks block-only so `ShipIt` and `chrome_crashpad_handler` remain fully blocked).
+- Confirm `com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, and (if installed) `com.anthropic.aibo.macOS` each have **Allow** rules for both `127.0.0.1:17896` and `127.0.0.1:10000` paired with `*:* -> Block`.
+- Do **not** add `127.0.0.1:17896 -> Allow` or `127.0.0.1:10000 -> Allow` to `/Applications/Claude.app/*` (keep directory fallbacks block-only so `ShipIt` and `chrome_crashpad_handler` remain fully blocked).
 - Confirm Clash Party is running before launching Claude Desktop.
 
 ### `audit_claude_ip.sh` exits with code `3` (`UNVERIFIED`)

@@ -11,9 +11,13 @@ Clash Party (mihomo core) supports JavaScript Overrides and YAML Overrides. Usin
 - Dedicated loopback listener: `name: claude-only`, `type: mixed`, `port: 17896`, `listen: 127.0.0.1`, `udp: false`, `proxy: "<YOUR_CLAUDE_FAIL_CLOSED_GROUP>"`. Setting `udp: false` prevents UDP/QUIC bypass on the dedicated port, and binding `proxy:` directly makes the listener immune to switching Clash Party to Direct or Global mode.
 - Fail-closed `fallback` group: place your clean supported-region residential proxy nodes first, strip `DIRECT`, set `empty-fallback: REJECT` for supported mihomo builds, and always end `proxies` with `REJECT`. When all configured nodes are unavailable, requests fail rather than leaking over a direct ISP interface. To put Claude in explicit lockdown mode, set `CLAUDE_PROXIES = []` in `clash-party-override.js` to emit `["REJECT"]` only.
 - Prepended top rules: prepend rules in this exact order before existing subscription rules:
-  1. Block UDP/443 (QUIC) for `Claude.app` (`AND,((PROCESS-NAME,Claude),(NETWORK,UDP),(DST-PORT,443)),REJECT`) so Chromium/Electron cannot bypass TCP proxy rules via HTTP/3.
-  2. Route Claude processes and binaries to `<YOUR_CLAUDE_FAIL_CLOSED_GROUP>`: `Claude`, `Claude Helper`, `claude`, `claude.exe` (Homebrew arm64 cask ships the real binary named `claude.exe`), and the Claude Desktop embedded `claude` path regex.
+  1. Block UDP/443 (QUIC) for `Claude.app` and `Claude Duet.app` (`Aibo`) (`AND,((PROCESS-NAME,Claude),(NETWORK,UDP),(DST-PORT,443)),REJECT` and `AND,((PROCESS-NAME,Aibo),(NETWORK,UDP),(DST-PORT,443)),REJECT`) so Chromium/Electron/CFNetwork cannot bypass TCP proxy rules via HTTP/3.
+  2. Route Claude processes and binaries to `<YOUR_CLAUDE_FAIL_CLOSED_GROUP>`: `Claude`, `Claude Helper`, `Aibo` (`Claude Duet.app`), `claude`, `claude.exe` (Homebrew arm64 cask ships the real binary named `claude.exe`), and the Claude Desktop embedded `claude` path regex.
   3. Route all 6 Anthropic core domains (`anthropic.com`, `claude.ai`, `claude.com`, `claudeusercontent.com`, `claudemcpclient.com`, `claudemcpcontent.com`) and WebRTC STUN ports (`DST-PORT,3478`, `DST-PORT,19302`) to `<YOUR_CLAUDE_FAIL_CLOSED_GROUP>`.
+- Fail-closed System PAC (`templates/clash-party.pac` at `http://127.0.0.1:10000/pac`):
+  - Keep loopback, `localhost`, `.local`, plain hostnames, and RFC1918/link-local/ULA private IPs `DIRECT`.
+  - Route all 18 Anthropic, Claude Desktop, Claude Duet, OAuth, compliance, and FCM endpoints (`claude.ai`, `claude.com`, `anthropic.com`, `claudeusercontent.com`, `claudemcpclient.com`, `claudemcpcontent.com`, `siftscience.com`, `net.coffee`, `hcaptcha.com`, `accounts.google.com`, `waa-pa.clients6.google.com`, `fcmtoken.googleapis.com`, `firebaseinstallations.googleapis.com`, `firebaselogging.googleapis.com`, `iid.googleapis.com`, `device-provisioning.googleapis.com`, `crashlyticsreports-pa.googleapis.com`, `mcp.stripe.com`) strictly to `PROXY 127.0.0.1:17896` with **zero `DIRECT` fallback**.
+  - Route all other traffic to Clash Party's mixed port (`PROXY 127.0.0.1:7890; SOCKS5 127.0.0.1:7890; DIRECT`).
 
 ### Applying Layer 1
 
@@ -46,31 +50,41 @@ In LuLu v4.6.0, missing `allowLocalHost` defaults to `true`, and both `allowLoca
 
 - `disabled = false`
 - `passiveMode = true`
-- `passiveModeAction = 0` (allow unmatched non-Claude connections by default)
+- `passiveModeAction = 0` (allow unmatched non-Claude connections by default so normal macOS apps stay pop-up free; explicit per-binary `*:* -> Block` rules enforce fail-closed blocking on every Claude binary)
 - `passiveModeRules = 0` (do not auto-save temporary rules for unmatched apps)
 - `allowLocalHost = false` (required so per-process rules govern loopback endpoints)
 - `useAllowList = false` (required so global allowlists do not bypass per-process Claude blocks)
 
-### Five Anthropic PBC (`Q6L2SF6YDW`) Identities + Two Block-Only Directory Fallbacks
+### Critical Pitfall: LuLu `allowLocalHost=false` + Clash Party PAC (`127.0.0.1:10000`)
+
+When LuLu sets `allowLocalHost = false` and Clash Party uses macOS System Proxy in PAC mode (`http://127.0.0.1:10000/pac`), LuLu blocks Chromium/Electron/CFNetwork from fetching the local PAC script. Without PAC access, `Claude.app` falls back to `(direct)` (`[bootPreconnect] proxy for https://claude.ai resolved in ... ms (direct)`), hits LuLu's `*:* -> Block` rule, and fails permanently with `net::ERR_INVALID_HANDLE` (`errorCode: -5`).
+
+**Surgical root fix (zero leak widening):** keep `allowLocalHost = false`, `*:* -> Block`, and `127.0.0.1:17896 -> Allow`, and add an exact `127.0.0.1:10000 -> Allow` rule **ONLY** for the GUI apps that read macOS system PAC (`com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, and `com.anthropic.aibo.macOS` when `Claude Duet.app` is installed). Do **not** add port `10000` to `com.anthropic.claude-code` (CLI reads `HTTP_PROXY`/`HTTPS_PROXY` directly from `~/.claude/settings.json`), `ShipIt`, `chrome_crashpad_handler`, or any directory fallback rule.
+
+### Anthropic PBC (`Q6L2SF6YDW`) Identities + Two Block-Only Directory Fallbacks
 
 `templates/lulu-rules.template.json` is a **reference rule specification and audit baseline** (not a directly importable LuLu native archive, because LuLu v4.6.0 Import/Export uses `NSKeyedArchiver` binary data). Configure these rules in the LuLu UI, then back up/export via LuLu's native Export Rules action:
 
-| Signing Identifier / Path | Type | Exact `127.0.0.1:17896` | Wildcard `*:*` |
-|---|---|---|---|
-| `com.anthropic.claudefordesktop` | Signed ID (`Q6L2SF6YDW`) | Allow | Block |
-| `com.anthropic.claudefordesktop.helper` | Signed ID (`Q6L2SF6YDW`) | Allow | Block |
-| `com.anthropic.claude-code` | Signed ID (`Q6L2SF6YDW`) | Allow | Block |
-| `ShipIt` | Signed ID (`Q6L2SF6YDW`) | Block | Block |
-| `chrome_crashpad_handler` | Signed ID (`Q6L2SF6YDW`) | Block | Block |
-| `/Applications/Claude.app/*` | Directory fallback | None (do NOT add Allow) | Block |
-| `$HOME/Library/Application Support/Claude/claude-code/*` | Directory fallback | None (do NOT add Allow) | Block |
+| Signing Identifier / Path | Binary Path / Scope | Exact `127.0.0.1:17896` | Exact `127.0.0.1:10000` (PAC) | Wildcard `*:*` |
+|---|---|---|---|---|
+| `com.anthropic.claudefordesktop` | `/Applications/Claude.app/Contents/MacOS/Claude` (`Q6L2SF6YDW`) | Allow | Allow | Block |
+| `com.anthropic.claudefordesktop.helper` | `/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper` (`Q6L2SF6YDW`) | Allow | Allow | Block |
+| `com.anthropic.aibo.macOS` *(if installed)* | `/Applications/Claude Duet.app/Contents/MacOS/Aibo` (`Q6L2SF6YDW`) | Allow | Allow | Block |
+| `com.anthropic.claude-code` | Dynamic via `realpath "$(command -v claude)"` (`Q6L2SF6YDW`) | Allow | None (not needed) | Block |
+| `ShipIt` | Claude Desktop Squirrel updater (`Q6L2SF6YDW`) | Block | None (blocked by `*:*`) | Block |
+| `chrome_crashpad_handler` | Claude Desktop Crashpad (`Q6L2SF6YDW`) | Block | None (blocked by `*:*`) | Block |
+| `/Applications/Claude.app/*` | Directory fallback | None (do NOT add Allow) | None (do NOT add Allow) | Block |
+| `$HOME/Library/Application Support/Claude/claude-code/*` | Directory fallback | None (do NOT add Allow) | None (do NOT add Allow) | Block |
 
-> **Critical precedence rule**: NEVER add `127.0.0.1:17896 -> Allow` on `/Applications/Claude.app/*` or `$HOME/Library/Application Support/Claude/claude-code/*`. LuLu merges directory and signing-identifier candidate rules and prioritizes exact-endpoint matches over wildcard matches, so a directory-level `127.0.0.1:17896 -> Allow` would override wildcard blocks on `ShipIt` and `chrome_crashpad_handler`.
+> **Critical precedence rule**: NEVER add `127.0.0.1:17896 -> Allow` or `127.0.0.1:10000 -> Allow` on `/Applications/Claude.app/*` or `$HOME/Library/Application Support/Claude/claude-code/*`. LuLu merges directory and signing-identifier candidate rules and prioritizes exact-endpoint matches over wildcard matches, so a directory-level Allow would override wildcard blocks on `ShipIt` and `chrome_crashpad_handler`.
 
-Verify exact signing identifiers on future Claude Desktop releases before adding rules:
+Verify exact signing identifiers on future Claude releases before adding rules:
 
 ```sh
-codesign -dv --verbose=4 "/Applications/Claude.app" 2>&1 | grep -E '^(Identifier|TeamIdentifier)='
+codesign -dv --verbose=4 "/Applications/Claude.app/Contents/MacOS/Claude" 2>&1 | grep -E '^(Identifier|TeamIdentifier)='
+codesign -dv --verbose=4 "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper" 2>&1 | grep -E '^(Identifier|TeamIdentifier)='
+codesign -dv --verbose=4 "/Applications/Claude Duet.app/Contents/MacOS/Aibo" 2>&1 | grep -E '^(Identifier|TeamIdentifier)='
+codesign -dv --verbose=4 "$(realpath "$(command -v claude)")" 2>&1 | grep -E '^(Identifier|TeamIdentifier)='
 codesign -dv --verbose=4 "/Applications/Claude.app/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt" 2>&1 | grep -E '^(Identifier|TeamIdentifier)='
 codesign -dv --verbose=4 "/Applications/Claude.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler" 2>&1 | grep -E '^(Identifier|TeamIdentifier)='
 ```

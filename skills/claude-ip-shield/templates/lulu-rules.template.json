@@ -17,8 +17,11 @@
       "key": "com.anthropic.claudefordesktop",
       "matchType": "signingIdentifier",
       "teamId": "Q6L2SF6YDW",
+      "binaryPath": "/Applications/Claude.app/Contents/MacOS/Claude",
+      "note": "Exact 127.0.0.1:10000 allow is required when Clash Party uses system PAC (http://127.0.0.1:10000/pac) with LuLu allowLocalHost=false; without it, Claude Desktop falls back to (direct) and fails with net::ERR_INVALID_HANDLE (-5).",
       "entries": [
         { "endpointAddr": "127.0.0.1", "endpointPort": "17896", "action": "allow" },
+        { "endpointAddr": "127.0.0.1", "endpointPort": "10000", "action": "allow" },
         { "endpointAddr": "*", "endpointPort": "*", "action": "block" }
       ]
     },
@@ -26,8 +29,24 @@
       "key": "com.anthropic.claudefordesktop.helper",
       "matchType": "signingIdentifier",
       "teamId": "Q6L2SF6YDW",
+      "binaryPath": "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper",
+      "note": "Exact 127.0.0.1:10000 allow lets Electron helper fetch Clash Party local PAC under allowLocalHost=false without widening external access.",
       "entries": [
         { "endpointAddr": "127.0.0.1", "endpointPort": "17896", "action": "allow" },
+        { "endpointAddr": "127.0.0.1", "endpointPort": "10000", "action": "allow" },
+        { "endpointAddr": "*", "endpointPort": "*", "action": "block" }
+      ]
+    },
+    {
+      "key": "com.anthropic.aibo.macOS",
+      "matchType": "signingIdentifier",
+      "teamId": "Q6L2SF6YDW",
+      "optional": true,
+      "binaryPath": "/Applications/Claude Duet.app/Contents/MacOS/Aibo",
+      "note": "Required whenever Claude Duet.app is installed. Allows only dedicated proxy (17896) and local PAC (10000) while blocking *:*.",
+      "entries": [
+        { "endpointAddr": "127.0.0.1", "endpointPort": "17896", "action": "allow" },
+        { "endpointAddr": "127.0.0.1", "endpointPort": "10000", "action": "allow" },
         { "endpointAddr": "*", "endpointPort": "*", "action": "block" }
       ]
     },
@@ -35,6 +54,7 @@
       "key": "com.anthropic.claude-code",
       "matchType": "signingIdentifier",
       "teamId": "Q6L2SF6YDW",
+      "note": "Locate dynamically via command -v claude / realpath. Does NOT need port 10000 because CLI reads HTTP_PROXY/HTTPS_PROXY directly from ~/.claude/settings.json.",
       "entries": [
         { "endpointAddr": "127.0.0.1", "endpointPort": "17896", "action": "allow" },
         { "endpointAddr": "*", "endpointPort": "*", "action": "block" }
