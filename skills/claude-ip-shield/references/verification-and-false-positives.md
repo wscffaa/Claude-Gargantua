@@ -12,11 +12,15 @@ Run the bundled script from the skill root:
 
 Useful flags:
 
-- `--json`: emit a compact, sanitized machine-readable JSON report (never echoes raw proxy URLs, credentials, `NO_PROXY` hostnames, raw `curl` stderr, or user IPs).
-- `--offline`: skip live `curl` probes.
-- `--port <port>`: audit a custom decimal port (`1..65535`) instead of `17896`.
+- `--json`: emit a compact, sanitized machine-readable JSON report (never echoes raw proxy URLs, credentials, `NO_PROXY` hostnames, raw `curl` stderr, raw log lines, or user IPs).
+- `--offline`: skip live `curl` probes and live PAC fetch.
+- `--port <port>`: audit a custom decimal dedicated proxy port (`1..65535`) instead of `17896`.
+- `--pac-port <port>`: audit a custom decimal local PAC port (`1..65535`) instead of `10000`.
+- `--pac-url <url>`: override the local PAC URL checked in online mode (default: `http://127.0.0.1:<pac-port>/pac`).
+- `--pac-file <path>`: audit a local PAC file directly (works in `--offline` mode too).
 - `--settings <path>`: inspect an alternate settings file.
 - `--lulu-plist <path>` / `--lulu-rules <path>`: override default `/Library/Objective-See/LuLu/preferences.plist` and active-profile `rules.plist`.
+- `--claude-log <path>`: override default `~/Library/Logs/Claude/main.log` for the optional `[bootPreconnect]` / `ERR_INVALID_HANDLE` check.
 
 ### Exit codes
 
@@ -29,11 +33,13 @@ Useful flags:
 
 | Check | Expected Result |
 |---|---|
-| Installed apps | Clash Party, LuLu, Claude Desktop, and Claude Code CLI detected |
+| Installed apps | Clash Party, LuLu, Claude Desktop, and Claude Code CLI detected (`Claude Duet.app` detected optionally) |
 | Dedicated listener | `127.0.0.1:17896` in `LISTEN` state via `netstat -an -p tcp` |
 | `~/.claude/settings.json` | All 4 proxy keys equal `http://127.0.0.1:17896`; `NO_PROXY`/`no_proxy` cover unported `localhost`, `127.0.0.1`, `::1` with zero `*` or Anthropic domain bypasses |
 | LuLu preferences | `disabled=false`, `passiveMode=true`, `passiveModeAction=0`, `passiveModeRules=0`, `allowLocalHost=false`, `useAllowList=false` (active profile `preferences.plist` must be present and readable) |
-| LuLu rules (`NSKeyedArchiver`) | Decoded active `NSKeyedArchiver` plist verifies all 5 `Q6L2SF6YDW` Developer ID keys (`<signingId>:<leafAuthority>`), 2 block-only directory fallbacks, and zero conflicting external/global `Allow` rules (static JSON templates are rejected) |
+| LuLu rules (`NSKeyedArchiver`) | Decoded active `NSKeyedArchiver` plist verifies all Anthropic `Q6L2SF6YDW` Developer ID keys (`com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, and `com.anthropic.aibo.macOS` when `Claude Duet.app` is installed with both `127.0.0.1:17896` and `127.0.0.1:10000` Allow + `*:*` Block; `com.anthropic.claude-code` with `127.0.0.1:17896` Allow + `*:*` Block only; `ShipIt` and `chrome_crashpad_handler` blocked), 2 block-only directory fallbacks, and zero conflicting external/global `Allow` rules |
+| Fail-closed PAC (`pac`) | macOS `scutil --proxy` PAC enabled at `http://127.0.0.1:10000/pac` (online) and PAC body routes all 6 core Anthropic domains to `PROXY 127.0.0.1:17896` with zero `DIRECT` fallback |
+| Claude Desktop log (`claude_desktop_log`) | Optional read-only tail check on `~/Library/Logs/Claude/main.log`: latest `[bootPreconnect] proxy` line is `(proxied)` (never `(direct)`) and zero recent `ERR_INVALID_HANDLE` errors |
 | Live probe: `claude.ai/cdn-cgi/trace` | Isolated `curl -q --noproxy '' --proxy http://127.0.0.1:17896` returns valid 2-letter `loc=` and `tls=TLSv1.3` |
 | Live probe: `api.anthropic.com/v1/models` | Isolated proxy probe returns HTTP `401` (reachable without credentials) |
 | Live probe: `siftscience.com` | Isolated proxy probe returns HTTP `200`, `301`, or `302` |

@@ -61,8 +61,10 @@ function buildFailClosedProxies(candidates, availableProxyNames = null) {
 function buildTopRules(groupName) {
   return [
     "AND,((PROCESS-NAME,Claude),(NETWORK,UDP),(DST-PORT,443)),REJECT",
+    "AND,((PROCESS-NAME,Aibo),(NETWORK,UDP),(DST-PORT,443)),REJECT",
     `PROCESS-NAME,Claude,${groupName}`,
     `PROCESS-NAME,Claude Helper,${groupName}`,
+    `PROCESS-NAME,Aibo,${groupName}`,
     `PROCESS-NAME,claude,${groupName}`,
     `PROCESS-NAME,claude.exe,${groupName}`,
     `PROCESS-PATH-REGEX,.*/Claude/claude-code/.*,${groupName}`,

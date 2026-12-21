@@ -5,37 +5,47 @@ set -euo pipefail
 # Performs zero writes to host configuration or system state.
 
 PORT=17896
+PAC_PORT=10000
+PAC_URL=""
+PAC_FILE=""
 JSON_OUTPUT=0
 OFFLINE=0
 SETTINGS_PATH="${HOME}/.claude/settings.json"
 LULU_PLIST_PATH="/Library/Objective-See/LuLu/preferences.plist"
 LULU_RULES_PATH="/Library/Objective-See/LuLu/rules.plist"
 LULU_RULES_EXPLICIT=0
+CLAUDE_LOG_PATH="${HOME}/Library/Logs/Claude/main.log"
 
 APPS_DIR="${AUDIT_APPS_DIR:-/Applications}"
 NETSTAT_CMD="${AUDIT_NETSTAT_CMD:-netstat}"
 CURL_CMD="${AUDIT_CURL_CMD:-curl}"
+SCUTIL_CMD="${AUDIT_SCUTIL_CMD:-scutil}"
 
 usage() {
   cat <<'EOF'
 Usage: audit_claude_ip.sh [OPTIONS]
 
 Pure read-only audit for four-layer macOS Claude egress shielding
-(Clash Party dedicated listener + ~/.claude/settings.json + LuLu v4.6+ passive mode).
+(Clash Party dedicated listener + fail-closed PAC + ~/.claude/settings.json + LuLu v4.6+ passive mode).
 
 Options:
   --help, -h             Show this help message and exit 0
   --json                 Emit compact structured JSON report
-  --offline              Skip live curl network probes
+  --offline              Skip live curl network probes and live PAC fetch
   --port <port>          Dedicated localhost proxy port (default: 17896, decimal 1..65535)
+  --pac-port <port>      Clash Party local PAC port (default: 10000, decimal 1..65535)
+  --pac-url <url>        Local PAC URL to verify in online mode (default: http://127.0.0.1:<pac-port>/pac)
+  --pac-file <path>      Audit a local PAC file directly (works in --offline mode too)
   --settings <path>      Path to Claude settings.json (default: ~/.claude/settings.json)
   --lulu-plist <path>    Path to LuLu preferences plist (default: /Library/Objective-See/LuLu/preferences.plist)
   --lulu-rules <path>    Path to LuLu NSKeyedArchiver rules plist (default: active profile or /Library/Objective-See/LuLu/rules.plist)
+  --claude-log <path>    Path to Claude Desktop main.log (default: ~/Library/Logs/Claude/main.log)
 
 Examples:
   ./audit_claude_ip.sh
   ./audit_claude_ip.sh --offline --json
-  ./audit_claude_ip.sh --port 17896 --settings ~/.claude/settings.json
+  ./audit_claude_ip.sh --offline --pac-file ./templates/clash-party.pac --json
+  ./audit_claude_ip.sh --port 17896 --pac-port 10000 --settings ~/.claude/settings.json
 
 Exit codes:
   0  All required checks verified and passed (warnings/skips allowed)
@@ -44,7 +54,7 @@ Exit codes:
   3  No failures detected, but one or more checks are unverified (e.g. root-owned LuLu files unreadable)
 
 JSON schema summary (--json):
-  {"schemaVersion":1,"port":17896,"offline":false,"overall":"pass|unverified|fail",
+  {"schemaVersion":1,"port":17896,"pacPort":10000,"offline":false,"overall":"pass|unverified|fail",
    "counts":{"pass":0,"warn":0,"unverified":0,"fail":0,"skip":0},
    "checks":[{"id":"...","status":"pass|warn|unverified|fail|skip","summary":"...","details":{}}]}
 EOF
@@ -75,6 +85,21 @@ while [[ $# -gt 0 ]]; do
       PORT="$2"
       shift 2
       ;;
+    --pac-port)
+      [[ $# -ge 2 ]] || die_usage "--pac-port requires a value"
+      PAC_PORT="$2"
+      shift 2
+      ;;
+    --pac-url)
+      [[ $# -ge 2 ]] || die_usage "--pac-url requires a value"
+      PAC_URL="$2"
+      shift 2
+      ;;
+    --pac-file)
+      [[ $# -ge 2 ]] || die_usage "--pac-file requires a value"
+      PAC_FILE="$2"
+      shift 2
+      ;;
     --settings)
       [[ $# -ge 2 ]] || die_usage "--settings requires a value"
       SETTINGS_PATH="$2"
@@ -91,6 +116,11 @@ while [[ $# -gt 0 ]]; do
       LULU_RULES_EXPLICIT=1
       shift 2
       ;;
+    --claude-log)
+      [[ $# -ge 2 ]] || die_usage "--claude-log requires a value"
+      CLAUDE_LOG_PATH="$2"
+      shift 2
+      ;;
     *)
       die_usage "unknown option: $1"
       ;;
@@ -101,6 +131,12 @@ done
 if ! [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( 10#$PORT < 1 || 10#$PORT > 65535 )); then
   die_usage "invalid --port value '${PORT}' (must be a decimal integer in 1..65535)"
 fi
+if ! [[ "$PAC_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( 10#$PAC_PORT < 1 || 10#$PAC_PORT > 65535 )); then
+  die_usage "invalid --pac-port value '${PAC_PORT}' (must be a decimal integer in 1..65535)"
+fi
+if [[ -z "$PAC_URL" ]]; then
+  PAC_URL="http://127.0.0.1:${PAC_PORT}/pac"
+fi
 
 if ! command -v python3 >/dev/null 2>&1; then
   printf 'error: python3 is required to run audit_claude_ip.sh\n' >&2
@@ -108,15 +144,20 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 export AUDIT_PORT="$PORT"
+export AUDIT_PAC_PORT="$PAC_PORT"
+export AUDIT_PAC_URL="$PAC_URL"
+export AUDIT_PAC_FILE="$PAC_FILE"
 export AUDIT_JSON="$JSON_OUTPUT"
 export AUDIT_OFFLINE="$OFFLINE"
 export AUDIT_SETTINGS_PATH="$SETTINGS_PATH"
 export AUDIT_LULU_PLIST_PATH="$LULU_PLIST_PATH"
 export AUDIT_LULU_RULES_PATH="$LULU_RULES_PATH"
 export AUDIT_LULU_RULES_EXPLICIT="$LULU_RULES_EXPLICIT"
+export AUDIT_CLAUDE_LOG_PATH="$CLAUDE_LOG_PATH"
 export AUDIT_APPS_DIR_RESOLVED="$APPS_DIR"
 export AUDIT_NETSTAT_CMD_RESOLVED="$NETSTAT_CMD"
 export AUDIT_CURL_CMD_RESOLVED="$CURL_CMD"
+export AUDIT_SCUTIL_CMD_RESOLVED="$SCUTIL_CMD"
 
 python3 - <<'PY'
 import json
@@ -129,15 +170,21 @@ import sys
 
 PORT = int(os.environ["AUDIT_PORT"])
 PORT_STR = str(PORT)
+PAC_PORT = int(os.environ["AUDIT_PAC_PORT"])
+PAC_PORT_STR = str(PAC_PORT)
+PAC_URL = os.environ["AUDIT_PAC_URL"]
+PAC_FILE = os.environ["AUDIT_PAC_FILE"]
 JSON_OUTPUT = os.environ["AUDIT_JSON"] == "1"
 OFFLINE = os.environ["AUDIT_OFFLINE"] == "1"
 SETTINGS_PATH = os.environ["AUDIT_SETTINGS_PATH"]
 LULU_PLIST_PATH = os.environ["AUDIT_LULU_PLIST_PATH"]
 LULU_RULES_PATH = os.environ["AUDIT_LULU_RULES_PATH"]
 LULU_RULES_EXPLICIT = os.environ["AUDIT_LULU_RULES_EXPLICIT"] == "1"
+CLAUDE_LOG_PATH = os.environ["AUDIT_CLAUDE_LOG_PATH"]
 APPS_DIR = os.environ["AUDIT_APPS_DIR_RESOLVED"]
 NETSTAT_CMD = os.environ["AUDIT_NETSTAT_CMD_RESOLVED"]
 CURL_CMD = os.environ["AUDIT_CURL_CMD_RESOLVED"]
+SCUTIL_CMD = os.environ["AUDIT_SCUTIL_CMD_RESOLVED"]
 
 EXPECTED_PROXY = f"http://127.0.0.1:{PORT}"
 PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
@@ -153,16 +200,18 @@ PROTECTED_DOMAINS = (
 CATCH_ALL_BYPASS_TOKENS = {"*", ".*", "com", ".com", "ai", ".ai"}
 ANTHROPIC_TEAM_ID = "Q6L2SF6YDW"
 
-ALLOW_PROXY_IDENTITIES = (
+DESKTOP_PAC_IDENTITIES = (
     "com.anthropic.claudefordesktop",
     "com.anthropic.claudefordesktop.helper",
-    "com.anthropic.claude-code",
 )
+CLAUDE_DUET_IDENTITY = "com.anthropic.aibo.macOS"
+CLI_PROXY_IDENTITY = "com.anthropic.claude-code"
 BLOCK_ALL_IDENTITIES = (
     "ShipIt",
     "chrome_crashpad_handler",
 )
 CLAUDE_APP_DIR_PREFIX = "/Applications/Claude.app"
+CLAUDE_DUET_DIR_PREFIX = "/Applications/Claude Duet.app"
 CLAUDE_CODE_DIR_SUFFIX = "/Library/Application Support/Claude/claude-code"
 GLOBAL_RULE_KEYS = {"", "*", "global", "GLOBAL"}
 
@@ -173,6 +222,7 @@ HTTP_CODE_RE = re.compile(r"^[0-9]{3}$")
 
 checks = []
 resolved_active_rules_path = LULU_RULES_PATH
+claude_duet_installed = False
 
 
 def add_check(check_id, status, summary, details=None):
@@ -185,16 +235,20 @@ def add_check(check_id, status, summary, details=None):
 
 
 def check_software():
+    global claude_duet_installed
     clash_party = os.path.exists(os.path.join(APPS_DIR, "Clash Party.app"))
     lulu = os.path.exists(os.path.join(APPS_DIR, "LuLu.app"))
     claude_desktop = os.path.exists(os.path.join(APPS_DIR, "Claude.app"))
+    claude_duet = os.path.exists(os.path.join(APPS_DIR, "Claude Duet.app"))
     claude_cli = shutil.which("claude") is not None
     brew = shutil.which("brew") is not None
+    claude_duet_installed = claude_duet
 
     installed = {
         "clashParty": clash_party,
         "lulu": lulu,
         "claudeDesktop": claude_desktop,
+        "claudeDuet": claude_duet,
         "claudeCodeCli": claude_cli,
         "homebrew": brew,
     }
@@ -726,9 +780,10 @@ def directory_prefix_overlaps_protected_claude(dir_pattern, claude_code_prefixes
     if not prefix.endswith("/"):
         return False
 
-    app_target = CLAUDE_APP_DIR_PREFIX + "/"
-    if app_target.startswith(prefix) or prefix.startswith(app_target):
-        return True
+    for app_prefix in (CLAUDE_APP_DIR_PREFIX, CLAUDE_DUET_DIR_PREFIX):
+        app_target = app_prefix + "/"
+        if app_target.startswith(prefix) or prefix.startswith(app_target):
+            return True
 
     if CLAUDE_CODE_DIR_SUFFIX + "/" in prefix:
         return True
@@ -804,19 +859,53 @@ def check_lulu_rules():
     if global_allows:
         issues.append("conflicting active global allow rule present")
 
-    # 1. Three allowed-via-proxy Anthropic signing identities
-    for ident in ALLOW_PROXY_IDENTITIES:
+    # 1a. Desktop / PAC-using Anthropic signing identities (require 127.0.0.1:PORT + 127.0.0.1:PAC_PORT allow and *:* block)
+    pac_identities = list(DESKTOP_PAC_IDENTITIES)
+    if claude_duet_installed:
+        pac_identities.append(CLAUDE_DUET_IDENTITY)
+    allowed_pac_endpoints = {("127.0.0.1", PORT_STR), ("127.0.0.1", PAC_PORT_STR)}
+
+    for ident in pac_identities:
         entries = [r for r in rules if rule_matches_anthropic_identity(r, ident)]
         if not has_entry(entries, "127.0.0.1", PORT_STR, "allow"):
             issues.append(f"{ident} missing 127.0.0.1:{PORT_STR} allow rule")
+        if not has_entry(entries, "127.0.0.1", PAC_PORT_STR, "allow"):
+            issues.append(
+                f"{ident} missing 127.0.0.1:{PAC_PORT_STR} PAC allow rule (causes ERR_INVALID_HANDLE under allowLocalHost=false)"
+            )
         if not has_entry(entries, "*", "*", "block"):
             issues.append(f"{ident} missing *:* block rule")
         conflicting_allows = [
             e for e in entries
-            if e["action"] == "allow" and not (e["endpointAddr"] == "127.0.0.1" and e["endpointPort"] == PORT_STR)
+            if e["action"] == "allow" and (e["endpointAddr"], e["endpointPort"]) not in allowed_pac_endpoints
         ]
         if conflicting_allows:
-            issues.append(f"{ident} has conflicting allow rule outside 127.0.0.1:{PORT_STR}")
+            issues.append(f"{ident} has conflicting allow rule outside 127.0.0.1:{PORT_STR} and 127.0.0.1:{PAC_PORT_STR}")
+
+    # Even when Claude Duet.app is not installed, reject conflicting external allows on any existing com.anthropic.aibo.macOS rules.
+    if not claude_duet_installed:
+        duet_entries = [r for r in rules if rule_matches_anthropic_identity(r, CLAUDE_DUET_IDENTITY)]
+        conflicting_duet = [
+            e for e in duet_entries
+            if e["action"] == "allow" and (e["endpointAddr"], e["endpointPort"]) not in allowed_pac_endpoints
+        ]
+        if conflicting_duet:
+            issues.append(
+                f"{CLAUDE_DUET_IDENTITY} has conflicting allow rule outside 127.0.0.1:{PORT_STR} and 127.0.0.1:{PAC_PORT_STR}"
+            )
+
+    # 1b. Claude Code CLI signing identity (reads HTTP_PROXY/HTTPS_PROXY directly; only 127.0.0.1:PORT allow + *:* block)
+    cli_entries = [r for r in rules if rule_matches_anthropic_identity(r, CLI_PROXY_IDENTITY)]
+    if not has_entry(cli_entries, "127.0.0.1", PORT_STR, "allow"):
+        issues.append(f"{CLI_PROXY_IDENTITY} missing 127.0.0.1:{PORT_STR} allow rule")
+    if not has_entry(cli_entries, "*", "*", "block"):
+        issues.append(f"{CLI_PROXY_IDENTITY} missing *:* block rule")
+    conflicting_cli_allows = [
+        e for e in cli_entries
+        if e["action"] == "allow" and not (e["endpointAddr"] == "127.0.0.1" and e["endpointPort"] == PORT_STR)
+    ]
+    if conflicting_cli_allows:
+        issues.append(f"{CLI_PROXY_IDENTITY} has conflicting allow rule outside 127.0.0.1:{PORT_STR}")
 
     # 2. Two fully-blocked Anthropic signing identities (ShipIt, chrome_crashpad_handler)
     for ident in BLOCK_ALL_IDENTITIES:
@@ -864,18 +953,253 @@ def check_lulu_rules():
                 break
 
     if not issues:
+        duet_note = " + Claude Duet (com.anthropic.aibo.macOS)" if claude_duet_installed else ""
         add_check(
             "lulu_rules",
             "pass",
-            "All 5 Anthropic PBC (Q6L2SF6YDW) Developer ID rules and 2 block-only directory fallbacks verified with no conflicting allows",
-            {"decodedRuleCount": len(rules)},
+            f"All Anthropic PBC (Q6L2SF6YDW) Developer ID rules{duet_note} (including 127.0.0.1:{PAC_PORT_STR} PAC port for GUI apps) and 2 block-only directory fallbacks verified with no conflicting allows",
+            {"decodedRuleCount": len(rules), "claudeDuetChecked": claude_duet_installed, "pacPort": PAC_PORT},
         )
     else:
         add_check(
             "lulu_rules",
             "fail",
             "LuLu rules policy mismatch: " + "; ".join(issues),
-            {"decodedRuleCount": len(rules), "issueCount": len(issues)},
+            {"decodedRuleCount": len(rules), "issueCount": len(issues), "claudeDuetChecked": claude_duet_installed, "pacPort": PAC_PORT},
+        )
+
+
+def strip_js_comments(text):
+    pattern = re.compile(
+        r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')|//[^\n]*|/\*.*?\*/',
+        re.DOTALL,
+    )
+    return pattern.sub(lambda m: m.group(1) if m.group(1) is not None else "", text)
+
+
+def validate_pac_content(pac_text):
+    stripped = strip_js_comments(pac_text)
+    has_find_proxy = bool(re.search(r"\bfunction\s+FindProxyForURL\s*\(", stripped))
+
+    quoted_strings = [
+        m.group(1) if m.group(1) is not None else m.group(2)
+        for m in re.finditer(r'"((?:\\.|[^"\\])*)"|\'((?:\\.|[^\'\\])*)\'', stripped)
+    ]
+    proxy_port_re = re.compile(rf"\bPROXY\s+127\.0\.0\.1:{PORT}\b", re.IGNORECASE)
+    direct_re = re.compile(r"\bDIRECT\b", re.IGNORECASE)
+
+    dedicated_proxy_strings = [s for s in quoted_strings if proxy_port_re.search(s)]
+    has_dedicated_proxy = len(dedicated_proxy_strings) > 0
+    has_direct_fallback = any(direct_re.search(s) for s in dedicated_proxy_strings)
+
+    # Also catch inline concatenation like: return CLAUDE_PROXY + "; DIRECT";
+    if not has_direct_fallback:
+        for line in stripped.splitlines():
+            if (f"127.0.0.1:{PORT}" in line or "CLAUDE_PROXY" in line) and "return" in line and direct_re.search(line):
+                has_direct_fallback = True
+                break
+
+    lowered_strings = {s.strip().lower().lstrip(".") for s in quoted_strings}
+    missing_core_domains = [
+        d for d in PROTECTED_DOMAINS
+        if d not in lowered_strings and not any(s.endswith("." + d) for s in lowered_strings)
+    ]
+
+    issues = []
+    if not has_find_proxy:
+        issues.append("missing FindProxyForURL function")
+    if not has_dedicated_proxy:
+        issues.append(f"missing PROXY 127.0.0.1:{PORT} fail-closed clause")
+    if has_direct_fallback:
+        issues.append(f"DIRECT fallback detected on 127.0.0.1:{PORT} proxy clause")
+    if missing_core_domains:
+        issues.append(f"missing {len(missing_core_domains)} core Anthropic domain(s)")
+
+    details = {
+        "hasFindProxyForURL": has_find_proxy,
+        "hasDedicatedProxy": has_dedicated_proxy,
+        "hasDirectFallbackOnClaudeProxy": has_direct_fallback,
+        "missingCoreDomainsCount": len(missing_core_domains),
+    }
+    return len(issues) == 0, issues, details
+
+
+def check_pac():
+    if PAC_FILE:
+        if not os.path.exists(PAC_FILE):
+            add_check("pac", "fail", "Specified PAC file not found", {"mode": "file", "exists": False})
+            return
+        try:
+            with open(PAC_FILE, "r", encoding="utf-8") as fh:
+                pac_text = fh.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            add_check(
+                "pac",
+                "fail",
+                f"Unable to read PAC file ({type(exc).__name__})",
+                {"mode": "file", "exists": True, "readable": False},
+            )
+            return
+        ok, issues, details = validate_pac_content(pac_text)
+        details["mode"] = "file"
+        if ok:
+            add_check(
+                "pac",
+                "pass",
+                f"PAC file verified fail-closed for 127.0.0.1:{PORT} with zero DIRECT fallback on Anthropic domains",
+                details,
+            )
+        else:
+            add_check("pac", "fail", "PAC validation failed: " + "; ".join(issues), details)
+        return
+
+    if OFFLINE:
+        add_check(
+            "pac",
+            "skip",
+            "Skipped live PAC check in --offline mode (pass --pac-file to audit a local PAC file)",
+            {"mode": "offline"},
+        )
+        return
+
+    issues = []
+    details = {"mode": "live", "pacPort": PAC_PORT}
+
+    # 1. Inspect macOS system PAC configuration via scutil --proxy when available.
+    scutil_resolved = shutil.which(SCUTIL_CMD) if os.sep not in SCUTIL_CMD else (SCUTIL_CMD if os.path.exists(SCUTIL_CMD) else None)
+    if scutil_resolved:
+        try:
+            sc_proc = subprocess.run(
+                [scutil_resolved, "--proxy"],
+                capture_output=True,
+                text=True,
+                timeout=6,
+                check=False,
+            )
+            if sc_proc.returncode == 0:
+                kv = {}
+                for line in sc_proc.stdout.splitlines():
+                    if ":" in line:
+                        k, v = line.split(":", 1)
+                        kv[k.strip()] = v.strip()
+                pac_enabled = kv.get("ProxyAutoConfigEnable") == "1"
+                pac_url_matches = kv.get("ProxyAutoConfigURLString") == PAC_URL
+                details["systemPacChecked"] = True
+                details["systemPacEnabled"] = pac_enabled
+                details["systemPacUrlMatches"] = pac_url_matches
+                if not pac_enabled:
+                    issues.append("macOS system PAC is not enabled (ProxyAutoConfigEnable != 1)")
+                if not pac_url_matches:
+                    issues.append(f"macOS system PAC URL does not match http://127.0.0.1:{PAC_PORT}/pac")
+            else:
+                details["systemPacChecked"] = False
+        except (OSError, subprocess.TimeoutExpired):
+            details["systemPacChecked"] = False
+    else:
+        details["systemPacChecked"] = False
+
+    # 2. Fetch local PAC directly (--noproxy '*') and verify fail-closed content.
+    try:
+        pac_proc = subprocess.run(
+            [CURL_CMD, "-q", "--silent", "--show-error", "--noproxy", "*", "--max-time", "4", PAC_URL],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+        if pac_proc.returncode != 0 or not pac_proc.stdout.strip():
+            details["pacFetched"] = False
+            details["fetchReturnCode"] = pac_proc.returncode
+            issues.append(f"unable to fetch local PAC from 127.0.0.1:{PAC_PORT} (curl exit {pac_proc.returncode})")
+        else:
+            details["pacFetched"] = True
+            _, content_issues, content_details = validate_pac_content(pac_proc.stdout)
+            details.update(content_details)
+            issues.extend(content_issues)
+    except FileNotFoundError:
+        details["pacFetched"] = False
+        issues.append("curl command not found while fetching PAC")
+    except subprocess.TimeoutExpired:
+        details["pacFetched"] = False
+        issues.append(f"timed out fetching local PAC from 127.0.0.1:{PAC_PORT}")
+
+    if not issues:
+        add_check(
+            "pac",
+            "pass",
+            f"Local PAC on 127.0.0.1:{PAC_PORT} verified fail-closed for 127.0.0.1:{PORT} with zero DIRECT fallback",
+            details,
+        )
+    else:
+        add_check("pac", "fail", "PAC audit failed: " + "; ".join(issues), details)
+
+
+def check_claude_desktop_log():
+    if not CLAUDE_LOG_PATH or not os.path.exists(CLAUDE_LOG_PATH):
+        add_check(
+            "claude_desktop_log",
+            "skip",
+            "Claude Desktop main.log not found; skipped log health check",
+            {"exists": False},
+        )
+        return
+
+    try:
+        file_size = os.path.getsize(CLAUDE_LOG_PATH)
+        read_limit = 262144  # 256 KiB tail
+        with open(CLAUDE_LOG_PATH, "rb") as fh:
+            if file_size > read_limit:
+                fh.seek(file_size - read_limit)
+            raw_bytes = fh.read()
+    except PermissionError:
+        add_check(
+            "claude_desktop_log",
+            "unverified",
+            "Claude Desktop main.log requires permissions to read",
+            {"exists": True, "readable": False},
+        )
+        return
+    except OSError as exc:
+        add_check(
+            "claude_desktop_log",
+            "warn",
+            f"Unable to read Claude Desktop main.log ({type(exc).__name__})",
+            {"exists": True, "readable": False},
+        )
+        return
+
+    tail_text = raw_bytes.decode("utf-8", errors="replace")
+    boot_matches = re.findall(r"\[bootPreconnect\]\s+proxy\b[^\n]*\((proxied|direct)\)", tail_text, re.IGNORECASE)
+    latest_mode = boot_matches[-1].lower() if boot_matches else "none"
+    err_count = len(re.findall(r"ERR_INVALID_HANDLE", tail_text))
+
+    details = {
+        "exists": True,
+        "readable": True,
+        "latestBootPreconnectMode": latest_mode,
+        "errInvalidHandleCount": err_count,
+    }
+
+    if latest_mode == "direct":
+        add_check(
+            "claude_desktop_log",
+            "fail",
+            f"Latest Claude Desktop [bootPreconnect] resolved to (direct) (ERR_INVALID_HANDLE={err_count}); ensure LuLu allows 127.0.0.1:{PAC_PORT} for Claude and Claude Helper",
+            details,
+        )
+    elif err_count > 0:
+        add_check(
+            "claude_desktop_log",
+            "warn",
+            f"Claude Desktop main.log has {err_count} recent ERR_INVALID_HANDLE occurrence(s) (latest bootPreconnect={latest_mode})",
+            details,
+        )
+    else:
+        add_check(
+            "claude_desktop_log",
+            "pass",
+            f"Claude Desktop main.log healthy (latest bootPreconnect={latest_mode}, ERR_INVALID_HANDLE=0)",
+            details,
         )
 
 
@@ -995,6 +1319,8 @@ check_listener()
 check_settings()
 check_lulu_preferences()
 check_lulu_rules()
+check_pac()
+check_claude_desktop_log()
 check_live_probes()
 
 counts = {"pass": 0, "warn": 0, "unverified": 0, "fail": 0, "skip": 0}
@@ -1014,6 +1340,7 @@ else:
 report = {
     "schemaVersion": 1,
     "port": PORT,
+    "pacPort": PAC_PORT,
     "offline": OFFLINE,
     "overall": overall,
     "counts": counts,
@@ -1023,7 +1350,7 @@ report = {
 if JSON_OUTPUT:
     print(json.dumps(report, separators=(",", ":")))
 else:
-    print(f"claude-ip-shield audit (port={PORT}, offline={str(OFFLINE).lower()})")
+    print(f"claude-ip-shield audit (port={PORT}, pacPort={PAC_PORT}, offline={str(OFFLINE).lower()})")
     for item in checks:
         tag = item["status"].upper().ljust(10)
         print(f"  [{tag}] {item['id']}: {item['summary']}")

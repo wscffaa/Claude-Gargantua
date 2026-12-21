@@ -32,11 +32,13 @@
       - REJECT
 
 +rules:
-  # 1. Block UDP/443 (QUIC) from Claude.app to prevent HTTP/3 bypass
+  # 1. Block UDP/443 (QUIC) from Claude Desktop and Claude Duet (Aibo) to prevent HTTP/3 bypass
   - AND,((PROCESS-NAME,Claude),(NETWORK,UDP),(DST-PORT,443)),REJECT
-  # 2. Route Claude Desktop, Helper, Homebrew arm64 claude.exe, and embedded CLI
+  - AND,((PROCESS-NAME,Aibo),(NETWORK,UDP),(DST-PORT,443)),REJECT
+  # 2. Route Claude Desktop, Helper, Claude Duet (Aibo), Homebrew arm64 claude.exe, and embedded CLI
   - PROCESS-NAME,Claude,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
   - PROCESS-NAME,Claude Helper,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - PROCESS-NAME,Aibo,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
   - PROCESS-NAME,claude,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
   - PROCESS-NAME,claude.exe,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
   - PROCESS-PATH-REGEX,.*/Claude/claude-code/.*,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>

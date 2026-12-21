@@ -7,6 +7,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -15,11 +16,13 @@ AUDIT_SCRIPT = SKILL_ROOT / "scripts" / "audit_claude_ip.sh"
 TEMPLATES_DIR = SKILL_ROOT / "templates"
 
 ANTHROPIC_LEAF_AUTHORITY = "Developer ID Application: Anthropic, PBC (Q6L2SF6YDW)"
-ALLOW_PROXY_IDENTITIES = [
+DESKTOP_PAC_IDENTITIES = [
     "com.anthropic.claudefordesktop",
     "com.anthropic.claudefordesktop.helper",
-    "com.anthropic.claude-code",
 ]
+CLAUDE_DUET_IDENTITY = "com.anthropic.aibo.macOS"
+CLI_PROXY_IDENTITY = "com.anthropic.claude-code"
+ALLOW_PROXY_IDENTITIES = DESKTOP_PAC_IDENTITIES + [CLI_PROXY_IDENTITY]
 BLOCK_ALL_IDENTITIES = [
     "ShipIt",
     "chrome_crashpad_handler",
@@ -93,10 +96,12 @@ def build_nskeyed_lulu_rules(rule_specs, xml_uids=False):
     }
 
 
-def default_valid_lulu_rule_specs(home_dir: Path, port: int = 17896):
+def default_valid_lulu_rule_specs(home_dir: Path, port: int = 17896, pac_port: int = 10000, include_duet: bool = False):
     port_s = str(port)
+    pac_port_s = str(pac_port)
     specs = []
-    for ident in ALLOW_PROXY_IDENTITIES:
+    pac_idents = list(DESKTOP_PAC_IDENTITIES) + ([CLAUDE_DUET_IDENTITY] if include_duet else [])
+    for ident in pac_idents:
         full_key = dev_id_key(ident)
         specs.append({
             "key": full_key,
@@ -110,10 +115,35 @@ def default_valid_lulu_rule_specs(home_dir: Path, port: int = 17896):
             "key": full_key,
             "signatureIdentifier": ident,
             "signatureAuthorities": [ANTHROPIC_LEAF_AUTHORITY],
+            "endpointAddr": "127.0.0.1",
+            "endpointPort": pac_port_s,
+            "action": "allow",
+        })
+        specs.append({
+            "key": full_key,
+            "signatureIdentifier": ident,
+            "signatureAuthorities": [ANTHROPIC_LEAF_AUTHORITY],
             "endpointAddr": "*",
             "endpointPort": "*",
             "action": "block",
         })
+    cli_key = dev_id_key(CLI_PROXY_IDENTITY)
+    specs.append({
+        "key": cli_key,
+        "signatureIdentifier": CLI_PROXY_IDENTITY,
+        "signatureAuthorities": [ANTHROPIC_LEAF_AUTHORITY],
+        "endpointAddr": "127.0.0.1",
+        "endpointPort": port_s,
+        "action": "allow",
+    })
+    specs.append({
+        "key": cli_key,
+        "signatureIdentifier": CLI_PROXY_IDENTITY,
+        "signatureAuthorities": [ANTHROPIC_LEAF_AUTHORITY],
+        "endpointAddr": "*",
+        "endpointPort": "*",
+        "action": "block",
+    })
     for ident in BLOCK_ALL_IDENTITIES:
         full_key = dev_id_key(ident)
         specs.append({
@@ -153,9 +183,10 @@ def default_valid_lulu_rule_specs(home_dir: Path, port: int = 17896):
 class AuditFixtureEnv:
     """Isolated temp fixture tree so tests never touch host macOS configs."""
 
-    def __init__(self, tmp_dir: Path, port: int = 17896, netstat_style: str = "macos"):
+    def __init__(self, tmp_dir: Path, port: int = 17896, pac_port: int = 10000, netstat_style: str = "macos"):
         self.root = tmp_dir
         self.port = port
+        self.pac_port = pac_port
         self.apps_dir = tmp_dir / "Applications"
         self.bin_dir = tmp_dir / "bin"
         self.lulu_dir = tmp_dir / "LuLu"
@@ -176,10 +207,15 @@ class AuditFixtureEnv:
         self.write_lulu_plist()
 
         self.lulu_rules_path = self.lulu_dir / "rules.plist"
-        self.write_lulu_rules(default_valid_lulu_rule_specs(self.root, self.port))
+        self.write_lulu_rules(default_valid_lulu_rule_specs(self.root, self.port, self.pac_port))
+
+        self.claude_log_path = tmp_dir / "claude-main.log"
 
         self.netstat_stub = self.bin_dir / "netstat-stub"
         self.set_listener_state(listening=True, style=netstat_style)
+
+        self.scutil_stub = self.bin_dir / "scutil-stub"
+        self.set_scutil_pac(enabled=True)
 
         self.curl_stub = self.bin_dir / "curl-stub"
         self.set_curl_ok()
@@ -246,7 +282,17 @@ class AuditFixtureEnv:
             body = f"#!/usr/bin/env sh\nprintf 'tcp4 0 0 127.0.0.1.{self.port} *.* LISTEN\\n'\n"
         make_executable(self.netstat_stub, body)
 
-    def set_curl_ok(self):
+    def set_scutil_pac(self, enabled: bool = True, pac_url: str | None = None):
+        url = pac_url if pac_url is not None else f"http://127.0.0.1:{self.pac_port}/pac"
+        flag = "1" if enabled else "0"
+        body = (
+            "#!/usr/bin/env sh\n"
+            f"printf '<dictionary> {{\\n  ProxyAutoConfigEnable : {flag}\\n  ProxyAutoConfigURLString : {url}\\n}}\\n'\n"
+        )
+        make_executable(self.scutil_stub, body)
+
+    def set_curl_ok(self, pac_body: str | None = None):
+        pac_text = pac_body if pac_body is not None else (TEMPLATES_DIR / "clash-party.pac").read_text(encoding="utf-8")
         script = f"""#!/usr/bin/env python3
 import sys
 
@@ -254,6 +300,15 @@ argv = sys.argv[1:]
 if not argv or argv[0] != "-q":
     sys.stderr.write("missing -q as first arg\\n")
     sys.exit(91)
+
+url = argv[-1]
+if url.endswith("/pac"):
+    if "--noproxy" not in argv or argv[argv.index("--noproxy") + 1] != "*":
+        sys.stderr.write("missing --noproxy '*' for PAC fetch\\n")
+        sys.exit(94)
+    sys.stdout.write({json.dumps(pac_text)})
+    sys.exit(0)
+
 if "--noproxy" not in argv or argv[argv.index("--noproxy") + 1] != "":
     sys.stderr.write("missing --noproxy ''\\n")
     sys.exit(92)
@@ -261,7 +316,6 @@ if "--proxy" not in argv or argv[argv.index("--proxy") + 1] != "http://127.0.0.1
     sys.stderr.write("missing expected --proxy\\n")
     sys.exit(93)
 
-url = argv[-1]
 if "claude.ai/cdn-cgi/trace" in url:
     sys.stdout.write("fl=123f45\\nh=claude.ai\\nip=198.51.100.42\\nloc=US\\ntls=TLSv1.3\\nwarp=off\\n")
 elif "api.anthropic.com/v1/models" in url:
@@ -279,6 +333,7 @@ else:
         merged["AUDIT_APPS_DIR"] = str(self.apps_dir)
         merged["AUDIT_NETSTAT_CMD"] = str(self.netstat_stub)
         merged["AUDIT_CURL_CMD"] = str(self.curl_stub)
+        merged["AUDIT_SCUTIL_CMD"] = str(self.scutil_stub)
         if extra_env:
             merged.update(extra_env)
         return merged
@@ -288,10 +343,14 @@ else:
             str(AUDIT_SCRIPT),
             "--port",
             str(self.port),
+            "--pac-port",
+            str(self.pac_port),
             "--settings",
             str(self.settings_path),
             "--lulu-plist",
             str(lulu_plist_override or self.lulu_plist_path),
+            "--claude-log",
+            str(self.claude_log_path),
         ]
         if pass_lulu_rules:
             cmd.extend(["--lulu-rules", str(lulu_rules_override or self.lulu_rules_path)])
@@ -334,7 +393,7 @@ class TestAuditClaudeIp(unittest.TestCase):
             self.assertTrue(data_off["offline"])
             self.assertEqual(data_off["counts"]["fail"], 0)
             self.assertEqual(data_off["counts"]["unverified"], 0)
-            self.assertEqual(data_off["counts"]["skip"], 3)
+            self.assertEqual(data_off["counts"]["skip"], 5)
 
             res_on = fx.run_audit(
                 "--json",
@@ -344,7 +403,7 @@ class TestAuditClaudeIp(unittest.TestCase):
             data_on = json.loads(res_on.stdout)
             self.assertEqual(data_on["overall"], "pass")
             self.assertEqual(data_on["counts"]["fail"], 0)
-            self.assertEqual(data_on["counts"]["skip"], 0)
+            self.assertEqual(data_on["counts"]["skip"], 1)
             self.assertNotIn("198.51.100.42", res_on.stdout)
 
             make_executable(fx.curl_stub, "#!/usr/bin/env sh\nexit 7\n")
@@ -619,8 +678,14 @@ class TestAuditClaudeIp(unittest.TestCase):
             ["--port", "0"],
             ["--port", "99999"],
             ["--port", "999999999999999999999"],
+            ["--pac-port", "0"],
+            ["--pac-port", "08"],
+            ["--pac-port", "99999"],
             ["--unknown-flag"],
             ["--port"],
+            ["--pac-port"],
+            ["--pac-file"],
+            ["--claude-log"],
         ):
             res = subprocess.run([str(AUDIT_SCRIPT), *bad_args], capture_output=True, text=True, check=False)
             self.assertEqual(res.returncode, 2, f"Expected exit 2 for {bad_args}, got {res.returncode}: {res.stderr}")
@@ -721,6 +786,192 @@ assert.deepStrictEqual(twice['proxy-groups'].find(g => g.name === 'Claude-Shield
         for dir_key in ("/Applications/Claude.app/*", "<HOME>/Library/Application Support/Claude/claude-code/*"):
             self.assertTrue(all(e["action"] == "block" for e in rules_by_key[dir_key]))
 
+    def test_pac_template_execution_and_audit_validation(self):
+        pac_path = TEMPLATES_DIR / "clash-party.pac"
+        self.assertTrue(pac_path.is_file(), "Missing templates/clash-party.pac")
+        syntax = subprocess.run(
+            ["node", "-e", 'new (require("vm").Script)(require("fs").readFileSync(process.argv[1], "utf8"))', str(pac_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+
+        node_eval = f"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync({json.dumps(str(pac_path))}, 'utf8');
+const ctx = {{}};
+vm.createContext(ctx);
+vm.runInContext(code, ctx);
+const fn = ctx.FindProxyForURL;
+assert.strictEqual(typeof fn, 'function');
+
+for (const directHost of ['localhost', '127.0.0.1', '::1', 'printer.local', 'intranet', '10.0.0.1', '172.16.5.4', [192, 168, 1, 1].join('.'), '169.254.1.1', 'fd12::1', 'fe80::1']) {{
+  assert.strictEqual(fn('https://' + directHost + '/', directHost), 'DIRECT', 'Expected DIRECT for ' + directHost);
+}}
+
+const failClosedHosts = [
+  'claude.ai', 'console.claude.ai', 'claude.com', 'anthropic.com', 'api.anthropic.com',
+  'claudeusercontent.com', 'claudemcpclient.com', 'claudemcpcontent.com',
+  'siftscience.com', 'cdn.siftscience.com', 'net.coffee', 'ip.net.coffee',
+  'hcaptcha.com', 'accounts.google.com', 'waa-pa.clients6.google.com',
+  'fcmtoken.googleapis.com', 'firebaseinstallations.googleapis.com',
+  'firebaselogging.googleapis.com', 'iid.googleapis.com',
+  'device-provisioning.googleapis.com', 'crashlyticsreports-pa.googleapis.com',
+  'mcp.stripe.com',
+];
+for (const h of failClosedHosts) {{
+  const res = fn('https://' + h + '/', h);
+  assert.strictEqual(res, 'PROXY 127.0.0.1:17896', 'Expected fail-closed proxy for ' + h + ', got ' + res);
+  assert.ok(!/DIRECT/i.test(res), 'DIRECT fallback forbidden for ' + h);
+}}
+
+assert.strictEqual(fn('https://example.com/', 'example.com'), 'PROXY 127.0.0.1:7890; SOCKS5 127.0.0.1:7890; DIRECT');
+"""
+        run_pac = subprocess.run(["node", "-e", node_eval], capture_output=True, text=True, check=False)
+        self.assertEqual(run_pac.returncode, 0, run_pac.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+
+            # 1. Valid PAC file in --offline mode -> PASS
+            res_ok = fx.run_audit("--offline", "--pac-file", str(pac_path), "--json")
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            pac_check = next(c for c in json.loads(res_ok.stdout)["checks"] if c["id"] == "pac")
+            self.assertEqual(pac_check["status"], "pass")
+            self.assertFalse(pac_check["details"]["hasDirectFallbackOnClaudeProxy"])
+
+            # 2. PAC file with DIRECT fallback on 127.0.0.1:17896 -> MUST FAIL
+            bad_direct_pac = Path(tmp) / "bad-direct.pac"
+            bad_direct_pac.write_text(
+                pac_path.read_text(encoding="utf-8").replace(
+                    '"PROXY 127.0.0.1:17896"',
+                    '"PROXY 127.0.0.1:17896; DIRECT"',
+                ),
+                encoding="utf-8",
+            )
+            res_bad_direct = fx.run_audit("--offline", "--pac-file", str(bad_direct_pac), "--json")
+            self.assertEqual(res_bad_direct.returncode, 1)
+            self.assertIn("DIRECT fallback", res_bad_direct.stdout)
+
+            # 3. PAC file missing a core Anthropic domain -> MUST FAIL
+            missing_domain_pac = Path(tmp) / "missing-domain.pac"
+            missing_domain_pac.write_text(
+                pac_path.read_text(encoding="utf-8").replace('"claude.ai",', ""),
+                encoding="utf-8",
+            )
+            res_missing = fx.run_audit("--offline", "--pac-file", str(missing_domain_pac), "--json")
+            self.assertEqual(res_missing.returncode, 1)
+            self.assertIn("missing 1 core Anthropic domain", res_missing.stdout)
+
+            # 4. Online mode with scutil ProxyAutoConfigEnable=0 -> MUST FAIL
+            fx.set_scutil_pac(enabled=False)
+            res_scutil = fx.run_audit("--json")
+            self.assertEqual(res_scutil.returncode, 1)
+            self.assertIn("ProxyAutoConfigEnable != 1", res_scutil.stdout)
+
+    def test_lulu_pac_port_10000_and_claude_duet_presence_absence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+
+            # 1. Missing 127.0.0.1:10000 allow on com.anthropic.claudefordesktop -> MUST FAIL
+            missing_10000 = [
+                s for s in default_valid_lulu_rule_specs(fx.root, fx.port, fx.pac_port)
+                if not (s.get("signatureIdentifier") == "com.anthropic.claudefordesktop" and s.get("endpointPort") == str(fx.pac_port))
+            ]
+            fx.write_lulu_rules(missing_10000)
+            res_missing = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_missing.returncode, 1)
+            self.assertIn("missing 127.0.0.1:10000 PAC allow rule", res_missing.stdout)
+
+            # 2. CLI identity com.anthropic.claude-code must NOT be given port 10000 allow -> MUST FAIL
+            cli_with_10000 = default_valid_lulu_rule_specs(fx.root, fx.port, fx.pac_port) + [{
+                "key": dev_id_key(CLI_PROXY_IDENTITY),
+                "signatureIdentifier": CLI_PROXY_IDENTITY,
+                "signatureAuthorities": [ANTHROPIC_LEAF_AUTHORITY],
+                "endpointAddr": "127.0.0.1",
+                "endpointPort": str(fx.pac_port),
+                "action": "allow",
+            }]
+            fx.write_lulu_rules(cli_with_10000)
+            res_cli_10000 = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_cli_10000.returncode, 1)
+            self.assertIn("com.anthropic.claude-code has conflicting allow rule", res_cli_10000.stdout)
+
+            # 3. Claude Duet.app absent -> PASS without com.anthropic.aibo.macOS rule
+            fx.write_lulu_rules(default_valid_lulu_rule_specs(fx.root, fx.port, fx.pac_port, include_duet=False))
+            res_no_duet = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_no_duet.returncode, 0, res_no_duet.stdout)
+            sw_check = next(c for c in json.loads(res_no_duet.stdout)["checks"] if c["id"] == "software")
+            self.assertFalse(sw_check["details"]["claudeDuet"])
+
+            # 4. Claude Duet.app present WITHOUT com.anthropic.aibo.macOS rule -> MUST FAIL
+            (fx.apps_dir / "Claude Duet.app").mkdir()
+            res_duet_missing_rule = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_duet_missing_rule.returncode, 1)
+            self.assertIn("com.anthropic.aibo.macOS missing 127.0.0.1:17896 allow rule", res_duet_missing_rule.stdout)
+            self.assertIn("com.anthropic.aibo.macOS missing 127.0.0.1:10000 PAC allow rule", res_duet_missing_rule.stdout)
+
+            # 5. Claude Duet.app present WITH complete com.anthropic.aibo.macOS rules (17896 + 10000 + *:*) -> PASS
+            fx.write_lulu_rules(default_valid_lulu_rule_specs(fx.root, fx.port, fx.pac_port, include_duet=True))
+            res_duet_ok = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_duet_ok.returncode, 0, res_duet_ok.stdout)
+            parsed = json.loads(res_duet_ok.stdout)
+            lulu_check = next(c for c in parsed["checks"] if c["id"] == "lulu_rules")
+            self.assertTrue(lulu_check["details"]["claudeDuetChecked"])
+
+    def test_claude_desktop_main_log_parser(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+
+            # 1. Missing main.log -> skip
+            res_skip = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_skip.returncode, 0)
+            log_skip = next(c for c in json.loads(res_skip.stdout)["checks"] if c["id"] == "claude_desktop_log")
+            self.assertEqual(log_skip["status"], "skip")
+
+            # 2. Healthy proxied bootPreconnect + 0 ERR_INVALID_HANDLE -> pass
+            fx.claude_log_path.write_text(
+                "2026-12-21 10:00:00 [info] [bootPreconnect] proxy for https://claude.ai resolved in 4 ms (proxied)\n",
+                encoding="utf-8",
+            )
+            res_ok = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout)
+            log_ok = next(c for c in json.loads(res_ok.stdout)["checks"] if c["id"] == "claude_desktop_log")
+            self.assertEqual(log_ok["status"], "pass")
+            self.assertEqual(log_ok["details"]["latestBootPreconnectMode"], "proxied")
+            self.assertEqual(log_ok["details"]["errInvalidHandleCount"], 0)
+
+            # 3. Historical ERR_INVALID_HANDLE recovered to latest (proxied) -> warn (overall still pass)
+            fx.claude_log_path.write_text(
+                "2026-12-21 09:00:00 [error] net::ERR_INVALID_HANDLE (errorCode: -5)\n"
+                "2026-12-21 10:05:00 [info] [bootPreconnect] proxy for https://claude.ai resolved in 3 ms (proxied)\n",
+                encoding="utf-8",
+            )
+            res_warn = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_warn.returncode, 0, res_warn.stdout)
+            log_warn = next(c for c in json.loads(res_warn.stdout)["checks"] if c["id"] == "claude_desktop_log")
+            self.assertEqual(log_warn["status"], "warn")
+            self.assertEqual(log_warn["details"]["latestBootPreconnectMode"], "proxied")
+            self.assertEqual(log_warn["details"]["errInvalidHandleCount"], 1)
+
+            # 4. Latest (direct) + ERR_INVALID_HANDLE -> fail (and never echoes secret token in log line)
+            secret_marker = "SECRET_LOG_QUERY_TOKEN_4422"
+            fx.claude_log_path.write_text(
+                f"2026-12-21 10:10:00 [info] [bootPreconnect] proxy for https://claude.ai/?t={secret_marker} resolved in 2 ms (direct)\n"
+                "2026-12-21 10:10:01 [error] net::ERR_INVALID_HANDLE (errorCode: -5)\n",
+                encoding="utf-8",
+            )
+            res_fail = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_fail.returncode, 1)
+            self.assertNotIn(secret_marker, res_fail.stdout + res_fail.stderr)
+            log_fail = next(c for c in json.loads(res_fail.stdout)["checks"] if c["id"] == "claude_desktop_log")
+            self.assertEqual(log_fail["status"], "fail")
+            self.assertEqual(log_fail["details"]["latestBootPreconnectMode"], "direct")
+            self.assertEqual(log_fail["details"]["errInvalidHandleCount"], 1)
+
     def test_no_untested_client_recommendations_in_skill_and_docs(self):
         forbidden_client = re.compile("clash" + r"[\s_-]*" + "verge", re.IGNORECASE)
         stale_name = re.compile("claude-" + "egress-shield|audit_claude_" + r"egress\.sh")
@@ -751,17 +1002,30 @@ assert.deepStrictEqual(twice['proxy-groups'].find(g => g.name === 'Claude-Shield
 
     def test_flagship_visual_assets_present_and_non_empty(self):
         assets_dir = REPO_ROOT / ".github" / "assets"
-        for name in (
+        svg_names = (
             "hero-dark.svg",
             "hero-light.svg",
             "architecture-dark.svg",
             "architecture-light.svg",
-            "audit-demo.gif",
-        ):
+            "claude-family-dark.svg",
+            "claude-family-light.svg",
+            "before-after-pac-dark.svg",
+            "before-after-pac-light.svg",
+        )
+        for name in svg_names:
             asset = assets_dir / name
             self.assertTrue(asset.is_file(), f"Missing visual asset: .github/assets/{name}")
             self.assertGreater(asset.stat().st_size, 0, f"Empty visual asset: .github/assets/{name}")
-        gif_header = (assets_dir / "audit-demo.gif").read_bytes()[:6]
+            raw_svg = asset.read_text(encoding="utf-8")
+            self.assertNotIn("<!DOCTYPE", raw_svg.upper(), f"DOCTYPE forbidden in SVG: {name}")
+            self.assertNotIn("<!ENTITY", raw_svg.upper(), f"ENTITY forbidden in SVG: {name}")
+            root = ET.fromstring(raw_svg)
+            self.assertTrue(root.tag.endswith("svg"), f"Invalid SVG root tag in {name}: {root.tag}")
+
+        gif_asset = assets_dir / "audit-demo.gif"
+        self.assertTrue(gif_asset.is_file(), "Missing visual asset: .github/assets/audit-demo.gif")
+        self.assertGreater(gif_asset.stat().st_size, 0, "Empty visual asset: .github/assets/audit-demo.gif")
+        gif_header = gif_asset.read_bytes()[:6]
         self.assertIn(gif_header, (b"GIF87a", b"GIF89a"), "audit-demo.gif missing valid GIF header")
 
 

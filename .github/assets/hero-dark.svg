@@ -33,5 +33,5 @@
   <rect x="424" y="128" width="72" height="3" rx="1.5" fill="url(#shieldDark)"/>
 
   <!-- Refined tagline -->
-  <text x="460" y="164" text-anchor="middle" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="400">Four-layer fail-closed IP leak shield for Claude Desktop &amp; Claude Code CLI</text>
+  <text x="460" y="164" text-anchor="middle" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="400">Four-layer fail-closed IP leak shield for Claude Desktop, Duet &amp; CLI</text>
 </svg>
