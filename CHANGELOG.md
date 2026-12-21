@@ -1,6 +1,19 @@
 # Changelog
 
-All notable changes to `claude-ip-shield` are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+All notable changes to `Claude-Gargantua` (formerly `claude-ip-shield`) are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.2.0] - 2026-12-21
+
+### Changed
+
+- Rebranded the public release to **`Claude-Gargantua`** (`https://github.com/wscffaa/Claude-Gargantua`) with Interstellar obsidian + golden-amber visual identity: wide hero banner (`.github/assets/gargantua-banner.jpg`), refreshed dark/light `<picture>` hero SVGs (`hero-dark.svg`, `hero-light.svg`), 512×512 `.claude-plugin/icon.png`, and deterministic 1280×640 `.github/social-preview.png`.
+- Updated native Claude Code plugin marketplace identifiers to marketplace `claude-gargantua` and plugin `gargantua` (`/plugin marketplace add wscffaa/Claude-Gargantua` + `/plugin install gargantua@claude-gargantua`) while respecting Anthropic's reserved `claude-` plugin prefix rule.
+- Positioned `Claude-Gargantua` explicitly as the **macOS Only · No-VM Native Route** alongside an objective comparison row for [Lee-xeo/Claude-Cage](https://github.com/Lee-xeo/Claude-Cage) (cross-platform Debian 13 VM workbench) in `README.md` and `README.zh.md`.
+- Preserved the `skills/claude-ip-shield/` directory path, `skills/claude-ip-shield/scripts/audit_claude_ip.sh` entrypoint, and `schemaVersion: 1` JSON schema for full backward compatibility with v1.0–v1.1 callers.
+
+### Added
+
+- Public-safe `THIRD_PARTY_NOTICES.md` (`release-overlay/THIRD_PARTY_NOTICES.md`) included in Option B public exports to satisfy `public-release-readiness --profile flagship`.
 
 ## [1.1.0] - 2026-12-21
 

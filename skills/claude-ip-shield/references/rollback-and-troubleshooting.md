@@ -7,7 +7,7 @@ Every hardening layer can be reverted independently without affecting the rest o
 ### Rollback Layer 1 (Clash Party Override)
 
 1. Open Clash Party → **Override**.
-2. Detach the `claude-ip-shield` JS/YAML override from your active profile (or delete the override entry).
+2. Detach the `Claude-Gargantua` (or legacy `claude-ip-shield`) JS/YAML override from your active profile (or delete the override entry).
 3. Reload the profile in Clash Party. Port `17896` closes and normal profile rules resume.
 
 ### Rollback Layer 2 (`~/.claude/settings.json`)

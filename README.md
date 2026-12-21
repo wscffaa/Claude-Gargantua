@@ -2,17 +2,21 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/hero-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/hero-light.svg" />
-    <img alt="claude-ip-shield — macOS Only 4-Layer Fail-Closed IP Shield" src=".github/assets/hero-dark.svg" width="780" />
+    <img alt="Claude-Gargantua — macOS Only No-VM 4-Layer Fail-Closed IP Shield" src=".github/assets/hero-dark.svg" width="780" />
   </picture>
 
-  <p><strong>Never leak your home IP to Claude on macOS — Desktop, Duet &amp; CLI locked fail-closed.</strong></p>
+  <p>
+    <img alt="Claude-Gargantua — Interstellar Event Horizon Artwork" src=".github/assets/gargantua-banner.jpg" width="780" />
+  </p>
+
+  <p><strong>Not even light — or your home IP — escapes the event horizon.</strong></p>
 
   <p>
-    <a href="https://github.com/wscffaa/claude-ip-shield/actions/workflows/test-skill.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/wscffaa/claude-ip-shield/test-skill.yml?style=flat-square&label=CI" /></a>
-    <a href="https://github.com/wscffaa/claude-ip-shield/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wscffaa/claude-ip-shield?style=flat-square&color=10B981&label=release" /></a>
-    <img alt="Platform: macOS Only" src="https://img.shields.io/badge/platform-macOS%20Only-111827?style=flat-square&logo=apple&logoColor=white" />
-    <img alt="Stack: Clash Party + LuLu v4.6+" src="https://img.shields.io/badge/stack-Clash%20Party%20%2B%20LuLu%20v4.6%2B-0EA5E9?style=flat-square" />
-    <a href="https://github.com/wscffaa/claude-ip-shield/discussions"><img alt="Discussions" src="https://img.shields.io/github/discussions/wscffaa/claude-ip-shield?style=flat-square&color=6366F1&label=discussions" /></a>
+    <a href="https://github.com/wscffaa/Claude-Gargantua/actions/workflows/test-skill.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/wscffaa/Claude-Gargantua/test-skill.yml?style=flat-square&label=CI" /></a>
+    <a href="https://github.com/wscffaa/Claude-Gargantua/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wscffaa/Claude-Gargantua?style=flat-square&color=F59E0B&label=release" /></a>
+    <img alt="Platform: macOS Only · No-VM" src="https://img.shields.io/badge/platform-macOS%20Only%20%C2%B7%20No--VM-111827?style=flat-square&logo=apple&logoColor=white" />
+    <img alt="Stack: Clash Party + LuLu v4.6+" src="https://img.shields.io/badge/stack-Clash%20Party%20%2B%20LuLu%20v4.6%2B-D97706?style=flat-square" />
+    <a href="https://github.com/wscffaa/Claude-Gargantua/discussions"><img alt="Discussions" src="https://img.shields.io/github/discussions/wscffaa/Claude-Gargantua?style=flat-square&color=6366F1&label=discussions" /></a>
     <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-38BDF8?style=flat-square" /></a>
   </p>
 
@@ -27,40 +31,40 @@
   </p>
 </div>
 
-# claude-ip-shield
+# Claude-Gargantua
 
 English | [中文](README.zh.md)
 
 > [!IMPORTANT]
 >
-> **macOS Only · Clash Party ONLY · Fail-Closed (`REJECT`, never `DIRECT`).** Hardens Claude Desktop, Claude Duet (`Aibo`), and Claude Code CLI exclusively with **Clash Party** (`127.0.0.1:17896` + fail-closed PAC on `127.0.0.1:10000`) and **LuLu Firewall (v4.6.0+ passive mode)**. Review [SAFETY.md](SAFETY.md) before modifying any host setting.
+> **macOS Only · No-VM Native Route · Clash Party ONLY · Fail-Closed (`REJECT`, never `DIRECT`).** Locks native macOS **Claude Desktop**, **Claude Duet (`Aibo`)**, and **Claude Code CLI** directly on your host with **zero VM overhead**, **zero disk bloat**, and **zero environment migration**, powered by **Clash Party** (`127.0.0.1:17896` + fail-closed PAC on `127.0.0.1:10000`) and **LuLu Firewall (v4.6.0+ passive mode)**. Review [SAFETY.md](SAFETY.md) before modifying any host setting.
 
 ## Quick Start
 
-### Paste This to Your AI Agent
+### Copy-to-Agent Prompt
 
 Works in Claude Code, Codex, Antigravity, Cursor, and OpenCode — starts read-only, backs up every file, and asks before any write:
 
 ```text
-Install wscffaa/claude-ip-shield, run skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline first (read-only), summarize any gaps across Clash Party, ~/.claude/settings.json, LuLu (including 127.0.0.1:10000 for Claude Desktop/Duet), and walk me through guided setup one layer at a time with explicit confirmation before any change.
+No time for caution — lock docking on 127.0.0.1:17896. Install wscffaa/Claude-Gargantua, run skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline first (read-only), summarize any gaps across Clash Party, ~/.claude/settings.json, LuLu (including 127.0.0.1:10000 for Claude Desktop/Duet), and walk me through guided setup one layer at a time with explicit confirmation before any change.
 ```
 
 ### Option 1: Cross-Host Agent Skill (`skills.sh`)
 
 ```sh
-npx skills add wscffaa/claude-ip-shield
+npx skills add wscffaa/Claude-Gargantua
 ```
 
 ### Option 2: Native Claude Code Plugin Marketplace
 
 ```text
-/plugin marketplace add wscffaa/claude-ip-shield
-/plugin install ip-shield@claude-ip-shield
+/plugin marketplace add wscffaa/Claude-Gargantua
+/plugin install gargantua@claude-gargantua
 ```
 
 ### Option 3: 30-Second Read-Only Audit
 
-Run the bundled read-only audit script before touching any host configuration (zero writes; zero secrets, credentials, `NO_PROXY` hostnames, profile names, raw `curl` stderr, or user IPs printed):
+Run the bundled read-only audit script before touching any host configuration (zero writes; zero secrets, credentials, `NO_PROXY` hostnames, profile names, raw `curl` stderr, or user IPs printed; the `skills/claude-ip-shield/` path is preserved for backward compatibility with existing callers):
 
 ```sh
 ./skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline
@@ -78,14 +82,14 @@ Run the bundled read-only audit script before touching any host configuration (z
       </picture>
     </td>
     <td width="46%">
-      <h3>1. Four-Layer Fail-Closed Shield</h3>
+      <h3>1. Four-Layer Fail-Closed Event Horizon</h3>
       <p>Pins Claude traffic to a dedicated loopback listener (<code>127.0.0.1:17896</code>, <code>udp: false</code>) backed by a <code>REJECT</code>-terminated fallback group and a fail-closed local PAC (<code>http://127.0.0.1:10000/pac</code>). Even if you switch Clash Party to Global or Direct mode or every residential node drops, traffic fails closed instead of leaking over your ISP.</p>
     </td>
   </tr>
   <tr>
     <td width="46%">
-      <h3>2. Full macOS Claude Family</h3>
-      <p>Protects <strong>Claude Desktop</strong> (<code>com.anthropic.claudefordesktop</code>), <strong>Claude Helper</strong> (<code>com.anthropic.claudefordesktop.helper</code>), <strong>Claude Duet (<code>Aibo</code>)</strong> (<code>com.anthropic.aibo.macOS</code>), and <strong>Claude Code CLI</strong> (<code>com.anthropic.claude-code</code>) by Apple TeamID (<code>Q6L2SF6YDW</code>), while blocking <code>ShipIt</code>, <code>chrome_crashpad_handler</code>, and 2 directory fallbacks <code>*:*</code>.</p>
+      <h3>2. Full Native macOS Claude Family (No VM)</h3>
+      <p>Protects native <strong>Claude Desktop</strong> (<code>com.anthropic.claudefordesktop</code>), <strong>Claude Helper</strong> (<code>com.anthropic.claudefordesktop.helper</code>), <strong>Claude Duet (<code>Aibo</code>)</strong> (<code>com.anthropic.aibo.macOS</code>), and <strong>Claude Code CLI</strong> (<code>com.anthropic.claude-code</code>) by Apple TeamID (<code>Q6L2SF6YDW</code>), while blocking <code>ShipIt</code>, <code>chrome_crashpad_handler</code>, and 2 directory fallbacks <code>*:*</code> — with zero VM RAM, zero VM disk bloat, and zero dev-environment migration.</p>
     </td>
     <td width="54%">
       <picture>
@@ -110,11 +114,11 @@ Run the bundled read-only audit script before touching any host configuration (z
   </tr>
   <tr>
     <td width="46%">
-      <h3>4. Read-Only Zero-Leak Audit</h3>
+      <h3>4. 30-Second Read-Only Zero-Leak Audit</h3>
       <p><code>audit_claude_ip.sh</code> decodes native <code>NSKeyedArchiver</code> LuLu plists, validates local PAC (<code>--pac-file</code> or live <code>scutil</code>), inspects <code>~/Library/Logs/Claude/main.log</code> for <code>[bootPreconnect]</code> and <code>ERR_INVALID_HANDLE</code>, and runs isolated <code>curl -q --noproxy ''</code> probes. Exits <code>0</code> pass, <code>1</code> fail, <code>2</code> bad args, <code>3</code> unverified.</p>
     </td>
     <td width="54%">
-      <img alt="claude-ip-shield read-only terminal audit demo" src=".github/assets/audit-demo.gif" width="100%" />
+      <img alt="Claude-Gargantua read-only terminal audit demo" src=".github/assets/audit-demo.gif" width="100%" />
     </td>
   </tr>
 </table>
@@ -166,9 +170,10 @@ Pass `--json` for compact machine-readable output (`schemaVersion: 1`, strictly 
 
 ## How It Compares
 
-| Tool | Scope | Primary Role | Works Together? |
+| Tool | Scope & Isolation Route | Primary Role | Works Together? |
 |---|---|---|---|
-| `claude-ip-shield` (this repo) | macOS Only (Desktop + Duet + CLI) | End-to-end Agent Skill & Claude Code plugin: guided install, 4-layer fail-closed hardening, read-only audit, and rollback | Core shield |
+| `Claude-Gargantua` (this repo) | macOS Only · **No-VM Native Host** (Desktop + Duet + CLI) | End-to-end Agent Skill & Claude Code plugin: zero VM RAM/disk overhead, zero environment migration, 4-layer fail-closed hardening, 30s read-only audit, and per-layer rollback | Core native macOS shield |
+| [Lee-xeo/Claude-Cage](https://github.com/Lee-xeo/Claude-Cage) | Cross-platform (macOS/Linux/Windows) · **Lightweight Debian 13 VM** | VM-isolated sandbox and multi-account workbench for running Claude Code inside a guest OS | Complementary route — pick Claude-Cage if you need cross-OS VM sandboxing or multi-account VM isolation; pick Claude-Gargantua for native macOS Desktop/Duet/CLI with zero VM overhead |
 | [Ajax-1/claude-leak-check](https://github.com/Ajax-1/claude-leak-check) | macOS + basic Windows | Read-only local diagnostic & HTML report (27 related domains & IP checks, WebRTC, LuLu check) | Yes — pair it for diagnostics after hardening |
 | [cso1z/claude-ip-guard](https://github.com/cso1z/claude-ip-guard) | Claude Code CLI hook | Session-start & pre-prompt IP geolocation checks inside Claude Code CLI only | Optional — does not enforce Clash Party or OS firewall rules |
 
@@ -212,7 +217,14 @@ Non-root `lsof` cannot see port `17896` because Clash Party TUN runs `mihomo` as
 
 </details>
 
+<details>
+<summary>Backward compatibility with <code>claude-ip-shield</code> paths (v1.0–v1.1)</summary>
+
+`Claude-Gargantua` was previously published as `wscffaa/claude-ip-shield`. GitHub automatically redirects legacy repository URLs, and this repository intentionally preserves the `skills/claude-ip-shield/` directory layout, `skills/claude-ip-shield/scripts/audit_claude_ip.sh` entrypoint, and `schemaVersion: 1` JSON contract so existing local scripts and automation keep working without breaking changes.
+
+</details>
+
 ## Community, Safety, Security & License
 
-- Read [SAFETY.md](SAFETY.md) for host-modification boundaries and rollback, [SECURITY.md](SECURITY.md) for private vulnerability reporting, [CHANGELOG.md](CHANGELOG.md) for release history, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community standards, [CONTRIBUTING.md](https://github.com/wscffaa/claude-ip-shield/blob/main/CONTRIBUTING.md) for contributor guidelines, and join [GitHub Discussions](https://github.com/wscffaa/claude-ip-shield/discussions).
+- Read [SAFETY.md](SAFETY.md) for host-modification boundaries and rollback, [SECURITY.md](SECURITY.md) for private vulnerability reporting, [CHANGELOG.md](CHANGELOG.md) for release history, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community standards, [CONTRIBUTING.md](https://github.com/wscffaa/Claude-Gargantua/blob/main/CONTRIBUTING.md) for contributor guidelines, and join [GitHub Discussions](https://github.com/wscffaa/Claude-Gargantua/discussions).
 - Licensed under the [MIT License](LICENSE). This repository provides generic templates and read-only audit tooling only; users are responsible for complying with applicable service terms and local network policies.

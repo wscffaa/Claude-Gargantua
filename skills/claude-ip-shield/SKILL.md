@@ -1,11 +1,11 @@
 ---
 name: claude-ip-shield
-description: macOS Only — harden and audit four-layer fail-closed IP leak protection for Claude Desktop, Claude Duet (Aibo), and Claude Code CLI using Clash Party (dedicated port 17896 listener + REJECT fallback + fail-closed local PAC on 127.0.0.1:10000), ~/.claude/settings.json proxy pinning, and LuLu v4.6+ passive firewall rules. Use when setting up, verifying, troubleshooting, or rolling back macOS Claude IP isolation.
+description: Claude-Gargantua (macOS Only · No-VM) — harden and audit four-layer fail-closed IP leak protection for native Claude Desktop, Claude Duet (Aibo), and Claude Code CLI using Clash Party (dedicated port 17896 listener + REJECT fallback + fail-closed local PAC on 127.0.0.1:10000), ~/.claude/settings.json proxy pinning, and LuLu v4.6+ passive firewall rules. Use when setting up, verifying, troubleshooting, or rolling back macOS Claude IP isolation.
 ---
 
-# Claude IP Shield (macOS Only)
+# Claude-Gargantua (macOS Only · No-VM)
 
-**macOS Only.** Configure and audit four-layer fail-closed IP leak isolation for **Claude Desktop**, **Claude Duet (`Aibo`)**, and **Claude Code CLI** on macOS using **Clash Party** and **LuLu Firewall (v4.6.0+ passive mode)**. This skill keeps Claude traffic pinned to a dedicated localhost listener (`127.0.0.1:17896`) backed by a `REJECT`-terminated proxy group and a fail-closed local PAC (`http://127.0.0.1:10000/pac`), preventing direct leaks even if Clash Party switches to Global/Direct mode or if all configured nodes go offline.
+**macOS Only · No-VM Native Route.** Configure and audit four-layer fail-closed IP leak isolation for native **Claude Desktop**, **Claude Duet (`Aibo`)**, and **Claude Code CLI** on macOS using **Clash Party** and **LuLu Firewall (v4.6.0+ passive mode)** — with zero VM overhead, zero disk bloat, and zero environment migration. This skill keeps Claude traffic pinned to a dedicated localhost listener (`127.0.0.1:17896`) backed by a `REJECT`-terminated proxy group and a fail-closed local PAC (`http://127.0.0.1:10000/pac`), preventing direct leaks even if Clash Party switches to Global/Direct mode or if all configured nodes go offline. (Directory path `skills/claude-ip-shield/` is preserved for backward compatibility.)
 
 ## Mandatory Safety Guardrails
 

@@ -1,6 +1,6 @@
 # Four-Layer Architecture & Hardening Guide
 
-This reference details each layer of `claude-ip-shield` on macOS (**macOS Only**). Back up every existing file, show the exact diff, and confirm with the user before applying any layer.
+This reference details each layer of `Claude-Gargantua` (skill path `skills/claude-ip-shield/`) on macOS (**macOS Only · No-VM**). Back up every existing file, show the exact diff, and confirm with the user before applying any layer.
 
 ## Layer 1: Clash Party Dedicated Listener & `REJECT` Fallback
 

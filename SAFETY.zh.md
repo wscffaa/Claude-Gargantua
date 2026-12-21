@@ -2,9 +2,9 @@
 
 [English](SAFETY.md) | 中文
 
-本文档明确 `claude-ip-shield` 的运行安全边界、宿主修改范围与逐层回滚契约。私密安全漏洞报告请参阅 [SECURITY.md](SECURITY.md)，社区行为准则请参阅 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+本文档明确 `Claude-Gargantua` 的运行安全边界、宿主修改范围与逐层回滚契约。私密安全漏洞报告请参阅 [SECURITY.md](SECURITY.md)，社区行为准则请参阅 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
-## `claude-ip-shield` 仅在明确确认后触碰的范围
+## `Claude-Gargantua` 仅在明确确认后触碰的范围
 
 所有工作流均从严格只读脚本 `skills/claude-ip-shield/scripts/audit_claude_ip.sh` 开始。在操作者确认时间戳备份、审阅精确 diff 或命令并明确批准之前，不会写入任何文件、代理规则或防火墙配置：
 
@@ -25,7 +25,7 @@
 ## 必须由人工完成的系统授权门禁
 
 - **macOS Network Extension 授权**：在 **系统设置 → 通用 → 登录项与扩展** 中批准 LuLu 网络扩展必须由用户本人点击完成。
-- **严禁绕过系统安全机制**：`claude-ip-shield` 绝不关闭 macOS SIP、Gatekeeper、代码签名校验或 TCC 权限控制。
+- **严禁绕过系统安全机制**：`Claude-Gargantua` 绝不关闭 macOS SIP、Gatekeeper、代码签名校验或 TCC 权限控制。
 
 ## 逐层独立回滚
 
