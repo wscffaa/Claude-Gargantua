@@ -41,9 +41,9 @@ If no backup exists, remove only the 6 proxy keys (`HTTP_PROXY`, `HTTPS_PROXY`, 
 
 ### Claude Desktop or Claude Duet fails with `net::ERR_INVALID_HANDLE` (`errorCode: -5`)
 
-- **Root cause**: when LuLu has `allowLocalHost = false` and Clash Party uses macOS System Proxy PAC (`http://127.0.0.1:10000/pac`), LuLu blocks Chromium/Electron/CFNetwork from downloading the local PAC file. `~/Library/Logs/Claude/main.log` shows `[bootPreconnect] proxy for https://claude.ai resolved in ... ms (direct)` followed by `net::ERR_INVALID_HANDLE` (`errorCode: -5`).
-- **Fix (zero leak widening)**: keep `allowLocalHost = false`, `*:* -> Block`, and `127.0.0.1:17896 -> Allow`, and add exact `127.0.0.1:10000 -> Allow` ONLY for `com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, and (if installed) `com.anthropic.aibo.macOS`. Do **not** add `127.0.0.1:10000 -> Allow` to `com.anthropic.claude-code` or `/Applications/Claude.app/*`.
-- **Verify**: restart Claude Desktop and run `./scripts/audit_claude_ip.sh` to confirm `claude_desktop_log` reports `latestBootPreconnectMode: "proxied"` and zero new `ERR_INVALID_HANDLE` errors.
+- Root cause: when LuLu has `allowLocalHost = false` and Clash Party uses macOS System Proxy PAC (`http://127.0.0.1:10000/pac`), LuLu blocks Chromium/Electron/CFNetwork from downloading the local PAC file. `~/Library/Logs/Claude/main.log` shows `[bootPreconnect] proxy for https://claude.ai resolved in ... ms (direct)` followed by `net::ERR_INVALID_HANDLE` (`errorCode: -5`).
+- Fix (without widening external access): keep `allowLocalHost = false`, `*:* -> Block`, and `127.0.0.1:17896 -> Allow`, and add exact `127.0.0.1:10000 -> Allow` ONLY for `com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, and (if installed) `com.anthropic.aibo.macOS`. Do **not** add `127.0.0.1:10000 -> Allow` to `com.anthropic.claude-code` or `/Applications/Claude.app/*`.
+- Verify: restart Claude Desktop and run `./scripts/audit_claude_ip.sh` to confirm `claude_desktop_log` reports `latestBootPreconnectMode: "proxied"` and zero new `ERR_INVALID_HANDLE` errors.
 
 ### Claude Desktop fails to load after enabling LuLu rules
 

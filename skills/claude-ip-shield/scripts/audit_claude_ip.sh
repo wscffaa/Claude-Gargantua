@@ -143,6 +143,36 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
+# Capture netstat in the outer shell: on macOS, Homebrew python3 subprocesses can
+# silently receive 0 bytes from `netstat -an -p tcp` even when exit status is 0.
+NETSTAT_SHELL_STATUS="not_run"
+NETSTAT_SHELL_RC=0
+NETSTAT_SHELL_LISTEN_LINES=""
+if command -v "$NETSTAT_CMD" >/dev/null 2>&1; then
+  set +e
+  _netstat_raw="$("$NETSTAT_CMD" -an -p tcp 2>/dev/null)"
+  NETSTAT_SHELL_RC=$?
+  set -e
+  if [[ "$NETSTAT_SHELL_RC" -ne 0 ]]; then
+    NETSTAT_SHELL_STATUS="error"
+  elif [[ -z "$_netstat_raw" ]] || [[ ! "$_netstat_raw" =~ [^[:space:]] ]]; then
+    NETSTAT_SHELL_STATUS="empty"
+  else
+    NETSTAT_SHELL_STATUS="ok"
+    # Keep only loopback LISTEN lines to avoid ARG_MAX issues on busy hosts.
+    NETSTAT_SHELL_LISTEN_LINES="$(
+      printf '%s\n' "$_netstat_raw" | while IFS= read -r _line; do
+        if [[ "$_line" == *127.0.0.1*LISTEN* ]]; then
+          printf '%s\n' "$_line"
+        fi
+      done
+    )"
+  fi
+  unset _netstat_raw
+else
+  NETSTAT_SHELL_STATUS="not_found"
+fi
+
 export AUDIT_PORT="$PORT"
 export AUDIT_PAC_PORT="$PAC_PORT"
 export AUDIT_PAC_URL="$PAC_URL"
@@ -156,6 +186,9 @@ export AUDIT_LULU_RULES_EXPLICIT="$LULU_RULES_EXPLICIT"
 export AUDIT_CLAUDE_LOG_PATH="$CLAUDE_LOG_PATH"
 export AUDIT_APPS_DIR_RESOLVED="$APPS_DIR"
 export AUDIT_NETSTAT_CMD_RESOLVED="$NETSTAT_CMD"
+export AUDIT_NETSTAT_SHELL_STATUS="$NETSTAT_SHELL_STATUS"
+export AUDIT_NETSTAT_SHELL_RC="$NETSTAT_SHELL_RC"
+export AUDIT_NETSTAT_SHELL_LISTEN_LINES="$NETSTAT_SHELL_LISTEN_LINES"
 export AUDIT_CURL_CMD_RESOLVED="$CURL_CMD"
 export AUDIT_SCUTIL_CMD_RESOLVED="$SCUTIL_CMD"
 
@@ -183,6 +216,9 @@ LULU_RULES_EXPLICIT = os.environ["AUDIT_LULU_RULES_EXPLICIT"] == "1"
 CLAUDE_LOG_PATH = os.environ["AUDIT_CLAUDE_LOG_PATH"]
 APPS_DIR = os.environ["AUDIT_APPS_DIR_RESOLVED"]
 NETSTAT_CMD = os.environ["AUDIT_NETSTAT_CMD_RESOLVED"]
+NETSTAT_SHELL_STATUS = os.environ.get("AUDIT_NETSTAT_SHELL_STATUS", "not_run")
+NETSTAT_SHELL_RC = int(os.environ.get("AUDIT_NETSTAT_SHELL_RC", "0"))
+NETSTAT_SHELL_LISTEN_LINES = os.environ.get("AUDIT_NETSTAT_SHELL_LISTEN_LINES", "")
 CURL_CMD = os.environ["AUDIT_CURL_CMD_RESOLVED"]
 SCUTIL_CMD = os.environ["AUDIT_SCUTIL_CMD_RESOLVED"]
 
@@ -273,33 +309,78 @@ def check_software():
 
 
 def check_listener():
-    try:
-        proc = subprocess.run(
-            [NETSTAT_CMD, "-an", "-p", "tcp"],
-            capture_output=True,
-            text=True,
-            timeout=8,
-            check=False,
-        )
-    except FileNotFoundError:
-        add_check("listener", "fail", "netstat command not found")
-        return
-    except subprocess.TimeoutExpired:
-        add_check("listener", "fail", "netstat timed out while inspecting TCP listeners")
-        return
+    # Match both macOS (127.0.0.1.17896 ... LISTEN) and Linux (127.0.0.1:17896 ... LISTEN).
+    pattern = re.compile(rf"127\.0\.0\.1[\.:]{PORT}\b.*\bLISTEN\b")
 
-    if proc.returncode != 0:
+    if NETSTAT_SHELL_STATUS == "not_found":
         add_check(
             "listener",
             "fail",
-            f"netstat exited with code {proc.returncode}",
-            {"returncode": proc.returncode},
+            "netstat command not found",
+            {"port": PORT, "listening": False, "reason": "command_not_found"},
         )
         return
 
-    # Match both macOS (127.0.0.1.17896 ... LISTEN) and Linux (127.0.0.1:17896 ... LISTEN).
-    pattern = re.compile(rf"127\.0\.0\.1[\.:]{PORT}\b.*\bLISTEN\b")
-    matched = any(pattern.search(line) for line in proc.stdout.splitlines())
+    if NETSTAT_SHELL_STATUS == "error":
+        add_check(
+            "listener",
+            "fail",
+            f"netstat exited with code {NETSTAT_SHELL_RC}",
+            {"port": PORT, "listening": False, "returncode": NETSTAT_SHELL_RC, "reason": "command_failed"},
+        )
+        return
+
+    lines = None
+    if NETSTAT_SHELL_STATUS == "ok":
+        lines = NETSTAT_SHELL_LISTEN_LINES.splitlines()
+    else:
+        # Fallback to direct subprocess invocation when outer shell did not capture non-empty output.
+        try:
+            proc = subprocess.run(
+                [NETSTAT_CMD, "-an", "-p", "tcp"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+        except FileNotFoundError:
+            add_check(
+                "listener",
+                "fail",
+                "netstat command not found",
+                {"port": PORT, "listening": False, "reason": "command_not_found"},
+            )
+            return
+        except subprocess.TimeoutExpired:
+            add_check(
+                "listener",
+                "fail",
+                "netstat timed out while inspecting TCP listeners",
+                {"port": PORT, "listening": False, "reason": "timeout"},
+            )
+            return
+
+        if proc.returncode != 0:
+            add_check(
+                "listener",
+                "fail",
+                f"netstat exited with code {proc.returncode}",
+                {"port": PORT, "listening": False, "returncode": proc.returncode, "reason": "command_failed"},
+            )
+            return
+
+        if not proc.stdout.strip():
+            add_check(
+                "listener",
+                "fail",
+                "netstat returned empty output (unable to inspect TCP listeners)",
+                {"port": PORT, "listening": False, "reason": "empty_output"},
+            )
+            return
+
+        lines = proc.stdout.splitlines()
+
+    matched = any(pattern.search(line) for line in lines)
     if matched:
         add_check(
             "listener",
@@ -312,7 +393,7 @@ def check_listener():
             "listener",
             "fail",
             f"No LISTEN socket found on 127.0.0.1:{PORT} via netstat",
-            {"port": PORT, "listening": False},
+            {"port": PORT, "listening": False, "reason": "no_matching_socket"},
         )
 
 

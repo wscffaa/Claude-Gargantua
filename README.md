@@ -6,10 +6,10 @@
   </picture>
 
   <p>
-    <img alt="Claude-Gargantua — Interstellar Event Horizon Artwork" src=".github/assets/gargantua-banner.jpg" width="780" />
+    <img alt="Claude-Gargantua black hole banner" src=".github/assets/gargantua-banner.jpg" width="780" />
   </p>
 
-  <p><strong>Not even light — or your home IP — escapes the event horizon.</strong></p>
+  <p><strong>Light can't escape. Neither does your home IP.</strong></p>
 
   <p>
     <a href="https://github.com/wscffaa/Claude-Gargantua/actions/workflows/test-skill.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/wscffaa/Claude-Gargantua/test-skill.yml?style=flat-square&label=CI" /></a>
@@ -37,16 +37,16 @@ English | [中文](README.zh.md)
 
 > [!IMPORTANT]
 >
-> **macOS Only · No-VM Native Route · Clash Party ONLY · Fail-Closed (`REJECT`, never `DIRECT`).** Locks native macOS **Claude Desktop**, **Claude Duet (`Aibo`)**, and **Claude Code CLI** directly on your host with **zero VM overhead**, **zero disk bloat**, and **zero environment migration**, powered by **Clash Party** (`127.0.0.1:17896` + fail-closed PAC on `127.0.0.1:10000`) and **LuLu Firewall (v4.6.0+ passive mode)**. Review [SAFETY.md](SAFETY.md) before modifying any host setting.
+> **macOS Only · No-VM · Clash Party ONLY · Fail-Closed (`REJECT`, never `DIRECT`).** Keeps native macOS **Claude Desktop**, **Claude Duet (`Aibo`)**, and **Claude Code CLI** pinned to **Clash Party** (`127.0.0.1:17896` + fail-closed PAC on `127.0.0.1:10000`) and **LuLu Firewall (v4.6.0+ passive mode)** directly on your host, without running a VM or migrating your dev environment. Review [SAFETY.md](SAFETY.md) before changing any host setting.
 
 ## Quick Start
 
 ### Copy-to-Agent Prompt
 
-Works in Claude Code, Codex, Antigravity, Cursor, and OpenCode — starts read-only, backs up every file, and asks before any write:
+Works in Claude Code, Codex, Antigravity, Cursor, and OpenCode. Starts read-only, backs up every file, and asks before any write:
 
 ```text
-No time for caution — lock docking on 127.0.0.1:17896. Install wscffaa/Claude-Gargantua, run skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline first (read-only), summarize any gaps across Clash Party, ~/.claude/settings.json, LuLu (including 127.0.0.1:10000 for Claude Desktop/Duet), and walk me through guided setup one layer at a time with explicit confirmation before any change.
+Install wscffaa/Claude-Gargantua, run skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline first (read-only), summarize any gaps across Clash Party (127.0.0.1:17896), ~/.claude/settings.json, and LuLu (including 127.0.0.1:10000 for Claude Desktop/Duet), and walk me through guided setup one layer at a time with explicit confirmation before any change.
 ```
 
 ### Option 1: Cross-Host Agent Skill (`skills.sh`)
@@ -82,14 +82,14 @@ Run the bundled read-only audit script before touching any host configuration (z
       </picture>
     </td>
     <td width="46%">
-      <h3>1. Four-Layer Fail-Closed Event Horizon</h3>
+      <h3>1. Four-Layer Fail-Closed Isolation</h3>
       <p>Pins Claude traffic to a dedicated loopback listener (<code>127.0.0.1:17896</code>, <code>udp: false</code>) backed by a <code>REJECT</code>-terminated fallback group and a fail-closed local PAC (<code>http://127.0.0.1:10000/pac</code>). Even if you switch Clash Party to Global or Direct mode or every residential node drops, traffic fails closed instead of leaking over your ISP.</p>
     </td>
   </tr>
   <tr>
     <td width="46%">
       <h3>2. Full Native macOS Claude Family (No VM)</h3>
-      <p>Protects native <strong>Claude Desktop</strong> (<code>com.anthropic.claudefordesktop</code>), <strong>Claude Helper</strong> (<code>com.anthropic.claudefordesktop.helper</code>), <strong>Claude Duet (<code>Aibo</code>)</strong> (<code>com.anthropic.aibo.macOS</code>), and <strong>Claude Code CLI</strong> (<code>com.anthropic.claude-code</code>) by Apple TeamID (<code>Q6L2SF6YDW</code>), while blocking <code>ShipIt</code>, <code>chrome_crashpad_handler</code>, and 2 directory fallbacks <code>*:*</code> — with zero VM RAM, zero VM disk bloat, and zero dev-environment migration.</p>
+      <p>Protects native <strong>Claude Desktop</strong> (<code>com.anthropic.claudefordesktop</code>), <strong>Claude Helper</strong> (<code>com.anthropic.claudefordesktop.helper</code>), <strong>Claude Duet (<code>Aibo</code>)</strong> (<code>com.anthropic.aibo.macOS</code>), and <strong>Claude Code CLI</strong> (<code>com.anthropic.claude-code</code>) by Apple TeamID (<code>Q6L2SF6YDW</code>), while blocking <code>ShipIt</code>, <code>chrome_crashpad_handler</code>, and 2 directory fallbacks <code>*:*</code> directly on macOS without a VM or environment migration.</p>
     </td>
     <td width="54%">
       <picture>
@@ -108,13 +108,13 @@ Run the bundled read-only audit script before touching any host configuration (z
       </picture>
     </td>
     <td width="46%">
-      <h3>3. Surgical LuLu Port 10000 PAC Fix</h3>
-      <p>Under LuLu <code>allowLocalHost=false</code>, blocking Clash Party's local PAC (<code>127.0.0.1:10000</code>) makes Electron fall back to <code>(direct)</code> and fail permanently with <code>net::ERR_INVALID_HANDLE (-5)</code>. Allowing exact <code>127.0.0.1:10000</code> ONLY for Claude GUI apps restores <code>(proxied)</code> with <code>0</code> errors and zero leak widening.</p>
+      <h3>3. LuLu Port 10000 PAC Fix</h3>
+      <p>Under LuLu <code>allowLocalHost=false</code>, blocking Clash Party's local PAC (<code>127.0.0.1:10000</code>) makes Electron fall back to <code>(direct)</code> and fail permanently with <code>net::ERR_INVALID_HANDLE (-5)</code>. Allowing exact <code>127.0.0.1:10000</code> ONLY for Claude GUI apps restores <code>(proxied)</code> with <code>0</code> errors and without widening external access.</p>
     </td>
   </tr>
   <tr>
     <td width="46%">
-      <h3>4. 30-Second Read-Only Zero-Leak Audit</h3>
+      <h3>4. 30-Second Read-Only Audit</h3>
       <p><code>audit_claude_ip.sh</code> decodes native <code>NSKeyedArchiver</code> LuLu plists, validates local PAC (<code>--pac-file</code> or live <code>scutil</code>), inspects <code>~/Library/Logs/Claude/main.log</code> for <code>[bootPreconnect]</code> and <code>ERR_INVALID_HANDLE</code>, and runs isolated <code>curl -q --noproxy ''</code> probes. Exits <code>0</code> pass, <code>1</code> fail, <code>2</code> bad args, <code>3</code> unverified.</p>
     </td>
     <td width="54%">
@@ -172,10 +172,10 @@ Pass `--json` for compact machine-readable output (`schemaVersion: 1`, strictly 
 
 | Tool | Scope & Isolation Route | Primary Role | Works Together? |
 |---|---|---|---|
-| `Claude-Gargantua` (this repo) | macOS Only · **No-VM Native Host** (Desktop + Duet + CLI) | End-to-end Agent Skill & Claude Code plugin: zero VM RAM/disk overhead, zero environment migration, 4-layer fail-closed hardening, 30s read-only audit, and per-layer rollback | Core native macOS shield |
-| [Lee-xeo/Claude-Cage](https://github.com/Lee-xeo/Claude-Cage) | Cross-platform (macOS/Linux/Windows) · **Lightweight Debian 13 VM** | VM-isolated sandbox and multi-account workbench for running Claude Code inside a guest OS | Complementary route — pick Claude-Cage if you need cross-OS VM sandboxing or multi-account VM isolation; pick Claude-Gargantua for native macOS Desktop/Duet/CLI with zero VM overhead |
-| [Ajax-1/claude-leak-check](https://github.com/Ajax-1/claude-leak-check) | macOS + basic Windows | Read-only local diagnostic & HTML report (27 related domains & IP checks, WebRTC, LuLu check) | Yes — pair it for diagnostics after hardening |
-| [cso1z/claude-ip-guard](https://github.com/cso1z/claude-ip-guard) | Claude Code CLI hook | Session-start & pre-prompt IP geolocation checks inside Claude Code CLI only | Optional — does not enforce Clash Party or OS firewall rules |
+| `Claude-Gargantua` (this repo) | macOS Only · **No-VM Native Host** (Desktop + Duet + CLI) | Agent Skill and Claude Code plugin for 4-layer fail-closed hardening, 30s read-only audit, and per-layer rollback directly on macOS without a VM | Core native macOS shield |
+| [Lee-xeo/Claude-Cage](https://github.com/Lee-xeo/Claude-Cage) | Cross-platform (macOS/Linux/Windows) · **Lightweight Debian 13 VM** | VM-isolated sandbox and multi-account workbench for running Claude Code inside a guest OS | Complementary: pick Claude-Cage for cross-OS VM sandboxing or multi-account VMs; pick Claude-Gargantua for native macOS Desktop/Duet/CLI without VM overhead |
+| [Ajax-1/claude-leak-check](https://github.com/Ajax-1/claude-leak-check) | macOS + basic Windows | Read-only local diagnostic and HTML report (27 related domains & IP checks, WebRTC, LuLu check) | Yes: pair it for diagnostics after hardening |
+| [cso1z/claude-ip-guard](https://github.com/cso1z/claude-ip-guard) | Claude Code CLI hook | Session-start and pre-prompt IP geolocation checks inside Claude Code CLI only | Optional: does not enforce Clash Party or OS firewall rules |
 
 ## Official Software & Verification
 
@@ -206,7 +206,7 @@ Every agent workflow starts with read-only `audit_claude_ip.sh`, backs up target
 <details>
 <summary>Critical LuLu + Clash Party PAC pitfall (<code>127.0.0.1:10000</code> &amp; <code>net::ERR_INVALID_HANDLE</code>)</summary>
 
-When LuLu sets `allowLocalHost: false` and Clash Party uses macOS System PAC (`http://127.0.0.1:10000/pac`), LuLu blocks Chromium/Electron/CFNetwork from fetching the local PAC file. `Claude.app` then falls back to `(direct)` (`[bootPreconnect] proxy ... (direct)`), hits LuLu `*:* -> Block`, and fails permanently with `net::ERR_INVALID_HANDLE` (`errorCode: -5`). The surgical fix keeps `allowLocalHost: false`, `*:* -> Block`, and `127.0.0.1:17896 -> Allow`, and adds exact `127.0.0.1:10000 -> Allow` ONLY for `Claude` (`com.anthropic.claudefordesktop`), `Claude Helper` (`com.anthropic.claudefordesktop.helper`), and `Claude Duet` (`com.anthropic.aibo.macOS`). `claude` CLI is unaffected because it reads `HTTP_PROXY`/`HTTPS_PROXY` directly from `~/.claude/settings.json`.
+When LuLu sets `allowLocalHost: false` and Clash Party uses macOS System PAC (`http://127.0.0.1:10000/pac`), LuLu blocks Chromium/Electron/CFNetwork from fetching the local PAC file. `Claude.app` then falls back to `(direct)` (`[bootPreconnect] proxy ... (direct)`), hits LuLu `*:* -> Block`, and fails permanently with `net::ERR_INVALID_HANDLE` (`errorCode: -5`). The fix keeps `allowLocalHost: false`, `*:* -> Block`, and `127.0.0.1:17896 -> Allow`, and adds exact `127.0.0.1:10000 -> Allow` ONLY for `Claude` (`com.anthropic.claudefordesktop`), `Claude Helper` (`com.anthropic.claudefordesktop.helper`), and `Claude Duet` (`com.anthropic.aibo.macOS`). `claude` CLI is unaffected because it reads `HTTP_PROXY`/`HTTPS_PROXY` directly from `~/.claude/settings.json`.
 
 </details>
 
