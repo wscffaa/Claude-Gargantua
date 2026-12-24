@@ -2,6 +2,16 @@
 
 All notable changes to `Claude-Gargantua` (formerly `claude-ip-shield`) are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Backported community-contributed opt-in Windows CLI egress example (`examples/windows-cli/`, PR #5 by `@GHOSTAWOPS`, sing-box AnyTLS on `127.0.0.1:17896` + transactional WFP filter for native `claude.exe`) and registered all 5 files in the Option B public-release manifest (51 files total).
+
+### Changed
+
+- Updated `README.md` and `README.zh.md` with a pain-point-first opening, a 3-tier Platform Support Matrix (macOS Primary, iPhone Shadowrocket Companion, Windows CLI Community Experimental), quick links, and refreshed comparison notes.
+
 ## [1.2.2] - 2026-12-24
 
 ### Fixed
