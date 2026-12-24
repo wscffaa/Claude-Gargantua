@@ -21,6 +21,7 @@ Useful flags:
 - `--settings <path>`: inspect an alternate settings file.
 - `--lulu-plist <path>` / `--lulu-rules <path>`: override default `/Library/Objective-See/LuLu/preferences.plist` and active-profile `rules.plist`.
 - `--claude-log <path>`: override default `~/Library/Logs/Claude/main.log` for the optional `[bootPreconnect]` / `ERR_INVALID_HANDLE` check.
+- `--claude-versions-dir <path>`: override default `~/.local/share/claude/versions` for the read-only `stale_versions` check.
 
 ### Exit codes
 
@@ -34,12 +35,14 @@ Useful flags:
 | Check | Expected Result |
 |---|---|
 | Installed apps | Clash Party, LuLu, Claude Desktop, and Claude Code CLI detected (`Claude Duet.app` detected optionally) |
-| Dedicated listener | `127.0.0.1:17896` in `LISTEN` state via `netstat -an -p tcp` |
+| Dedicated listener | `127.0.0.1:17896` in `LISTEN` state via `netstat -an -p tcp` (falls back to a read-only loopback TCP connect probe on `127.0.0.1:17896` only if `netstat` exits `0` with empty stdout, such as under Homebrew `python3` on macOS) |
 | `~/.claude/settings.json` | All 4 proxy keys equal `http://127.0.0.1:17896`; `NO_PROXY`/`no_proxy` cover unported `localhost`, `127.0.0.1`, `::1` with zero `*` or Anthropic domain bypasses |
 | LuLu preferences | `disabled=false`, `passiveMode=true`, `passiveModeAction=0`, `passiveModeRules=0`, `allowLocalHost=false`, `useAllowList=false` (active profile `preferences.plist` must be present and readable) |
 | LuLu rules (`NSKeyedArchiver`) | Decoded active `NSKeyedArchiver` plist verifies all Anthropic `Q6L2SF6YDW` Developer ID keys (`com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, and `com.anthropic.aibo.macOS` when `Claude Duet.app` is installed with both `127.0.0.1:17896` and `127.0.0.1:10000` Allow + `*:*` Block; `com.anthropic.claude-code` with `127.0.0.1:17896` Allow + `*:*` Block only; `ShipIt` and `chrome_crashpad_handler` blocked), 2 block-only directory fallbacks, and zero conflicting external/global `Allow` rules |
-| Fail-closed PAC (`pac`) | macOS `scutil --proxy` PAC enabled at `http://127.0.0.1:10000/pac` (online) and PAC body routes all 6 core Anthropic domains to `PROXY 127.0.0.1:17896` with zero `DIRECT` fallback |
+| Fail-closed PAC (`pac`) | macOS `scutil --proxy` PAC enabled at `http://127.0.0.1:10000/pac` (online), all 6 core Anthropic domains routed to `PROXY 127.0.0.1:17896` with zero `DIRECT` fallback, and all 8 recommended verification/telemetry domains present (`warn` if an older valid 18-domain PAC omits them, `pass` when all 26 are present) |
 | Claude Desktop log (`claude_desktop_log`) | Optional read-only tail check on `~/Library/Logs/Claude/main.log`: latest `[bootPreconnect] proxy` line is `(proxied)` (never `(direct)`) and zero recent `ERR_INVALID_HANDLE` errors |
+| Privacy/telemetry flags (`telemetry_env`) | Non-failing read-only check (`pass` when all 8 recommended flags are `"1"`/`"true"`, `warn` otherwise; emits booleans only, never values). Note: `claude remote-control` requires telemetry ON |
+| Stale CLI versions (`stale_versions`) | Non-failing read-only scan of `~/.local/share/claude/versions/` for stale unlinked binaries (`pass` when none found, `warn` when older unlinked versions remain) |
 | Live probe: `claude.ai/cdn-cgi/trace` | Isolated `curl -q --noproxy '' --proxy http://127.0.0.1:17896` returns valid 2-letter `loc=` and `tls=TLSv1.3` |
 | Live probe: `api.anthropic.com/v1/models` | Isolated proxy probe returns HTTP `401` (reachable without credentials) |
 | Live probe: `siftscience.com` | Isolated proxy probe returns HTTP `200`, `301`, or `302` |
@@ -88,3 +91,11 @@ When running manual checks or the optional third-party diagnostic `npx claude-le
   - Inspect the OS routing table (`netstat -rn`) for `198.18` / `utun` entries and observe real Claude Desktop / browser connections in Clash Party's live Connections log to confirm Fake-IP/TUN capture.
   - Verify the dedicated proxy chain separately with `curl -q --silent --show-error --noproxy '' --proxy http://127.0.0.1:17896 --max-time 8 https://claude.ai/cdn-cgi/trace` (proves the `127.0.0.1:17896` listener chain, independent of Fake-IP/TUN).
   - Verify end-to-end browser egress at `https://ip.net.coffee/claude/`.
+
+## 5. Claude Code `v2.1.358` Binary Verification Notes (Dec 2026)
+
+Direct inspection of the macOS Claude Code `v2.1.358` binary confirms three practical facts for operators:
+
+- No literal or XOR-91 `Asia/Shanghai` prompt steganography was found in the binary.
+- Standard telemetry and environment signals remain present: Datadog intake, `event_logging`, GrowthBook feature evaluation, persistent `device_id`, and standard JavaScript `Intl.DateTimeFormat().resolvedOptions().timeZone`. Keeping verification and telemetry domains (`datadoghq.com`, `statsig.com`, `statsigapi.net`, `growthbook.io`, `challenges.cloudflare.com`, `arkoselabs.com`, `intercom.io`, `intercom.com`) pinned to the same dedicated proxy group avoids split-IP correlation.
+- `claude remote-control` explicitly checks telemetry flags and refuses to start when `DISABLE_TELEMETRY`, `DO_NOT_TRACK`, or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` are set; leave those unset if you use `remote-control`.

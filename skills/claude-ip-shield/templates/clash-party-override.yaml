@@ -49,6 +49,16 @@
   - DOMAIN-SUFFIX,claudeusercontent.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
   - DOMAIN-SUFFIX,claudemcpclient.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
   - DOMAIN-SUFFIX,claudemcpcontent.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  # 3b. Route verification, Turnstile, support, and CLI telemetry domains on the same exit IP
+  - DOMAIN-SUFFIX,challenges.cloudflare.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,arkoselabs.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,datadoghq.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,statsig.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,statsigapi.net,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,growthbook.io,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,intercom.io,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,intercom.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
   # 4. Route WebRTC STUN ports through the fail-closed group
+  # Note: keep non-Claude P2P STUN (e.g. easytier-core) and other AI tools (codeium/cline/devin/grok/x.ai) off this residential group
   - DST-PORT,3478,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
   - DST-PORT,19302,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>

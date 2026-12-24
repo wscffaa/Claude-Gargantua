@@ -115,7 +115,7 @@ npx skills add wscffaa/Claude-Gargantua
   <tr>
     <td width="46%">
       <h3>4. 30 秒只读审计</h3>
-      <p><code>audit_claude_ip.sh</code> 原生解码 <code>NSKeyedArchiver</code> LuLu plist、校验本地 PAC（<code>--pac-file</code> 或在线 <code>scutil</code>）、巡检 <code>~/Library/Logs/Claude/main.log</code> 中的 <code>[bootPreconnect]</code> 与 <code>ERR_INVALID_HANDLE</code>，并执行隔离 <code>curl -q --noproxy ''</code> 探针。退出码：<code>0</code> 通过、<code>1</code> 失败、<code>2</code> 参数错误、<code>3</code> 待人工核验。</p>
+      <p><code>audit_claude_ip.sh</code> 原生解码 <code>NSKeyedArchiver</code> LuLu plist、校验本地 PAC（<code>--pac-file</code> 或在线 <code>scutil</code>）、检查可选隐私环境变量（<code>telemetry_env</code>）与残留未链接 CLI 版本（<code>stale_versions</code>）、巡检 <code>~/Library/Logs/Claude/main.log</code> 中的 <code>[bootPreconnect]</code> 与 <code>ERR_INVALID_HANDLE</code>，并执行隔离 <code>curl -q --noproxy ''</code> 探针。退出码：<code>0</code> 通过、<code>1</code> 失败、<code>2</code> 参数错误、<code>3</code> 待人工核验。</p>
     </td>
     <td width="54%">
       <img alt="Claude-Gargantua 只读终端审计演示" src=".github/assets/audit-demo.gif" width="100%" />
@@ -163,10 +163,10 @@ Overall: UNVERIFIED (pass=4 warn=0 unverified=1 fail=0 skip=5)
 
 | 层级 | 组件 | 强制 Fail-Closed 契约 |
 |---|---|---|
-| 第 1 层 | Clash Party（`clash-party-override.js` / `.yaml` + `clash-party.pac`） | 专用 `127.0.0.1:17896`（`udp: false`）直连以 `REJECT` 结尾的 `fallback` 组（`empty-fallback: REJECT`，绝不 `DIRECT`）；阻断 Claude/Aibo UDP/443（QUIC），路由 Claude 进程、Anthropic 域名与 STUN 端口（`3478`、`19302`）；提供本地 fail-closed PAC（`http://127.0.0.1:10000/pac`），将 18 个 Anthropic/OAuth/FCM/合规端点严格指向 `PROXY 127.0.0.1:17896` 且零 `DIRECT` 回退 |
-| 第 2 层 | `~/.claude/settings.json` | 将 `HTTP_PROXY`、`HTTPS_PROXY`、`http_proxy`、`https_proxy` 锁定为 `http://127.0.0.1:17896`，`NO_PROXY`/`no_proxy` 包含不带端口的 IPv4/IPv6 回环（`localhost,127.0.0.1,::1`）且禁止 `*` 与 Anthropic 域名豁免 |
+| 第 1 层 | Clash Party（`clash-party-override.js` / `.yaml` + `clash-party.pac`） | 专用 `127.0.0.1:17896`（`udp: false`）直连以 `REJECT` 结尾的 `fallback` 组（`empty-fallback: REJECT`，绝不 `DIRECT`）；阻断 Claude/Aibo UDP/443（QUIC），路由 Claude 进程、Anthropic 域名、8 个验证/遥测域名与 STUN 端口（`3478`、`19302`），同时将非 Claude P2P STUN 与其他 AI 工具排除在专用住宅组之外；提供本地 fail-closed PAC（`http://127.0.0.1:10000/pac`），将 26 个 Anthropic/OAuth/验证/遥测/FCM/合规端点严格指向 `PROXY 127.0.0.1:17896` 且零 `DIRECT` 回退 |
+| 第 2 层 | `~/.claude/settings.json` | 将 `HTTP_PROXY`、`HTTPS_PROXY`、`http_proxy`、`https_proxy` 锁定为 `http://127.0.0.1:17896`，`NO_PROXY`/`no_proxy` 包含不带端口的 IPv4/IPv6 回环（`localhost,127.0.0.1,::1`）且禁止 `*` 与 Anthropic 域名豁免；非阻断式巡检可选隐私环境变量（注意：`claude remote-control` 需要保持遥测开启） |
 | 第 3 层 | LuLu v4.6.0+ 被动模式 | `disabled=false`、`passiveMode=true`、`passiveModeAction=0`（未命中规则的非 Claude 应用默认放行免弹窗）、`passiveModeRules=0`、`allowLocalHost=false`、`useAllowList=false`；`com.anthropic.claudefordesktop`、`com.anthropic.claudefordesktop.helper` 及（已安装时）`com.anthropic.aibo.macOS` 仅允许 `127.0.0.1:17896` 与 `127.0.0.1:10000`；`com.anthropic.claude-code` 仅允许 `127.0.0.1:17896`；`ShipIt`、`chrome_crashpad_handler` 与 2 条目录兜底纯阻断 `*:*` |
-| 第 4 层 | 只读审计与浏览器校验 | `audit_claude_ip.sh` 原生解码 `NSKeyedArchiver` plist、校验本地 PAC（`--pac-file` 或在线 `scutil`）、巡检 `~/Library/Logs/Claude/main.log`（`[bootPreconnect]` / `ERR_INVALID_HANDLE`）、执行隔离的 `curl -q --noproxy ''` 探针，并搭配 `https://ip.net.coffee/claude/` 复检 |
+| 第 4 层 | 只读审计与浏览器校验 | `audit_claude_ip.sh` 原生解码 `NSKeyedArchiver` plist、校验本地 PAC（`--pac-file` 或在线 `scutil`）、巡检 `telemetry_env` 与 `stale_versions`、检查 `~/Library/Logs/Claude/main.log`（`[bootPreconnect]` / `ERR_INVALID_HANDLE`）、执行隔离的 `curl -q --noproxy ''` 探针，并搭配 `https://ip.net.coffee/claude/` 复检 |
 
 ## 同类工具对比
 
@@ -214,6 +214,20 @@ Overall: UNVERIFIED (pass=4 warn=0 unverified=1 fail=0 skip=5)
 <summary>macOS 常见诊断差异（<code>lsof</code> root 权限与 <code>.0</code> 结尾 Fake-IP 路由）</summary>
 
 Clash Party TUN 以 `root` 身份运行 `mihomo`，非 root `lsof` 无法看到端口 `17896`，请改用 `netstat -an -p tcp | grep 17896`（`audit_claude_ip.sh` 与 `claude-leak-check` `0.1.3`/`0.2.0` 均采用 `netstat`）。在 macOS 上，`route -n get 198.18.4.0` 与 `route -n get 198.18.4.1`（命中 `utun`）存在判别差异；请结合 `netstat -rn` 与 Clash Party 实时连接日志确认 TUN 路由，并另用 `curl -q --silent --show-error --noproxy '' --proxy http://127.0.0.1:17896 --max-time 8 https://claude.ai/cdn-cgi/trace` 独立验证专用代理链路。
+
+</details>
+
+<details>
+<summary>Claude Code <code>v2.1.358</code> 遥测核验、<code>remote-control</code> 与住宅 IP 隔离说明</summary>
+
+实测分析 macOS 版 Claude Code `v2.1.358` 二进制未发现字面或 XOR-91 编码的 `Asia/Shanghai` 提示词隐写；常规 Datadog、事件上报、GrowthBook、`device_id` 与标准 JS `Intl.DateTimeFormat().resolvedOptions().timeZone` 仍存在，因此将验证与遥测域名（`challenges.cloudflare.com`、`arkoselabs.com`、`datadoghq.com`、`statsig.com`、`statsigapi.net`、`growthbook.io`、`intercom.io`、`intercom.com`）固定在同一出口可避免 IP 拆分关联。若需使用 `claude remote-control`，请保持遥测开启（设置 `DISABLE_TELEMETRY`、`DO_NOT_TRACK` 或 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` 时会拒绝启动）。请将非 Claude 的 P2P STUN（如 `easytier-core`）及其他 AI 工具（`codeium`、`cline`、`devin`、`grok`、`x.ai`）排除在专用住宅代理组之外。
+
+</details>
+
+<details>
+<summary>iPhone Shadowrocket 伴生方案（Claude iOS 与 Claude Duet iOS）</summary>
+
+`Claude-Gargantua` 以 macOS 原生四层防护为主方案，同时提供脱敏的 **iPhone Shadowrocket 伴生方案**（[skills/claude-ip-shield/templates/shadowrocket-iphone.conf](skills/claude-ip-shield/templates/shadowrocket-iphone.conf) 与 [skills/claude-ip-shield/references/iphone-shadowrocket.md](skills/claude-ip-shield/references/iphone-shadowrocket.md)），覆盖 **Claude iOS App** 与 **Claude Duet（`Aibo`）iOS App**（`fallback -> REJECT`、`ipv6 = false`、`block-quic = all-proxy`、`udp-policy-not-supported-behaviour = REJECT`，锁定验证/遥测/Stripe/OAuth/FCM/STUN 并将非 Claude AI 分组隔离）。需注意 iOS 安全边界：iOS 不支持 LuLu 式内核级按应用防火墙（`*:* -> Block`），Shadowrocket 属于规则层 fail-closed 伴生方案，不等同于 macOS 四层防护；建议开启 `Connect On Demand`、关闭 iCloud 专用代理，并在打开 Claude 或 Claude Duet 前先用 Safari 核验 `https://ip.net.coffee/claude/`。
 
 </details>
 
