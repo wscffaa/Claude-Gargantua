@@ -15,7 +15,7 @@
   <rect width="960" height="440" rx="14" fill="#FFFFFF" stroke="#D0D7DE" stroke-width="1.2"/>
 
   <!-- Header -->
-  <text x="28" y="34" fill="#57606A" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="12.5" font-weight="600" letter-spacing="1.4">FOUR-LAYER FAIL-CLOSED ARCHITECTURE · MACOS ONLY</text>
+  <text x="28" y="34" fill="#57606A" font-family="'SF Mono', ui-monospace, Menlo, Monaco, monospace" font-size="12.5" font-weight="600" letter-spacing="1.4">FOUR-LAYER FAIL-CLOSED ARCHITECTURE · MACOS PRIMARY</text>
 
   <!-- LEFT COLUMN: Claude Apps + Blocked Helpers -->
   <g transform="translate(28, 56)">

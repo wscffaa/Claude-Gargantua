@@ -11,6 +11,7 @@ All notable changes to `Claude-Gargantua` (formerly `claude-ip-shield`) are docu
 ### Changed
 
 - Updated `README.md` and `README.zh.md` with a pain-point-first opening, a 3-tier Platform Support Matrix (macOS Primary, iPhone Shadowrocket Companion, Windows CLI Community Experimental), quick links, and refreshed comparison notes.
+- Removed the outdated `macOS Only` hero pill from `.github/assets/hero-dark.svg` and `.github/assets/hero-light.svg`, updated `.github/social-preview.png` (`MACOS · IPHONE · WINDOWS CLI`) and `.github/assets/architecture-{dark,light}.svg` (`MACOS PRIMARY`), and aligned repo-level platform descriptions across `.claude-plugin/`, `SECURITY.md`, `release-overlay/`, and `docs/architecture*.md`.
 
 ## [1.2.2] - 2026-12-24
 

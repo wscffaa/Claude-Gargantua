@@ -1,6 +1,6 @@
 # Contributing to `Claude-Gargantua`
 
-Thank you for helping improve `Claude-Gargantua` (**macOS Only · No-VM**). Please review our [Code of Conduct](https://github.com/wscffaa/Claude-Gargantua/blob/main/CODE_OF_CONDUCT.md) and [Security Policy](https://github.com/wscffaa/Claude-Gargantua/blob/main/SECURITY.md) before opening an Issue or Pull Request.
+Thank you for helping improve `Claude-Gargantua` (**macOS Primary · iPhone Companion · Windows CLI Example**). Please review our [Code of Conduct](https://github.com/wscffaa/Claude-Gargantua/blob/main/CODE_OF_CONDUCT.md) and [Security Policy](https://github.com/wscffaa/Claude-Gargantua/blob/main/SECURITY.md) before opening an Issue or Pull Request.
 
 ## Local Verification
 
