@@ -81,6 +81,8 @@ Run the bundled read-only audit script before touching any host configuration (z
 ./skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline
 ```
 
+Prefer standalone archives? Download the packaged macOS skill bundle, sanitized `shadowrocket-iphone.conf`, Windows CLI example zip, and `SHA256SUMS.txt` directly from [GitHub Releases](https://github.com/wscffaa/Claude-Gargantua/releases).
+
 ## Feature Showcase
 
 <table>

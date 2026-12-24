@@ -4,13 +4,16 @@ All notable changes to `Claude-Gargantua` (formerly `claude-ip-shield`) are docu
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-24
+
 ### Added
 
-- Backported community-contributed opt-in Windows CLI egress example (`examples/windows-cli/`, PR #5 by `@GHOSTAWOPS`, sing-box AnyTLS on `127.0.0.1:17896` + transactional WFP filter for native `claude.exe`) and registered all 5 files in the Option B public-release manifest (51 files total).
+- Backported community-contributed opt-in Windows CLI egress example (`examples/windows-cli/`, PR #5 by `@GHOSTAWOPS`, sing-box AnyTLS on `127.0.0.1:17896` + transactional WFP filter for native `claude.exe`) and registered all 5 files plus `.github/release-notes/v1.3.0.md` in the Option B public-release manifest (52 files total).
+- Upgraded `release-overlay/.github/workflows/release.yml` to support `workflow_dispatch` with strict SemVer validation, build deterministic release assets (`claude-gargantua-skill-<ref>.tar.gz`, `shadowrocket-iphone.conf`, `claude-gargantua-windows-cli-<ref>.zip`, and verified `SHA256SUMS.txt`), publish bilingual release notes from `.github/release-notes/<ref>.md`, and enforce idempotent draft-safe publishing with a SemVer `latest` guard.
 
 ### Changed
 
-- Updated `README.md` and `README.zh.md` with a pain-point-first opening, a 3-tier Platform Support Matrix (macOS Primary, iPhone Shadowrocket Companion, Windows CLI Community Experimental), quick links, and refreshed comparison notes.
+- Updated `README.md` and `README.zh.md` with a pain-point-first opening, a 3-tier Platform Support Matrix (macOS Primary, iPhone Shadowrocket Companion, Windows CLI Community Experimental), quick links, direct release asset pointers, and refreshed comparison notes.
 - Removed the outdated `macOS Only` hero pill from `.github/assets/hero-dark.svg` and `.github/assets/hero-light.svg`, updated `.github/social-preview.png` (`MACOS · IPHONE · WINDOWS CLI`) and `.github/assets/architecture-{dark,light}.svg` (`MACOS PRIMARY`), and aligned repo-level platform descriptions across `.claude-plugin/`, `SECURITY.md`, `release-overlay/`, and `docs/architecture*.md`.
 
 ## [1.2.2] - 2026-12-24
