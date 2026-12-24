@@ -2,6 +2,7 @@ import json
 import os
 import plistlib
 import re
+import socket
 import stat
 import struct
 import subprocess
@@ -210,6 +211,7 @@ class AuditFixtureEnv:
         self.write_lulu_rules(default_valid_lulu_rule_specs(self.root, self.port, self.pac_port))
 
         self.claude_log_path = tmp_dir / "claude-main.log"
+        self.claude_versions_dir = tmp_dir / "claude-versions"
 
         self.netstat_stub = self.bin_dir / "netstat-stub"
         self.set_listener_state(listening=True, style=netstat_style)
@@ -351,6 +353,8 @@ else:
             str(lulu_plist_override or self.lulu_plist_path),
             "--claude-log",
             str(self.claude_log_path),
+            "--claude-versions-dir",
+            str(self.claude_versions_dir),
         ]
         if pass_lulu_rules:
             cmd.extend(["--lulu-rules", str(lulu_rules_override or self.lulu_rules_path)])
@@ -527,10 +531,15 @@ class TestAuditClaudeIp(unittest.TestCase):
             self.assertEqual(listener_chk["details"].get("reason"), "no_matching_socket")
 
     def test_netstat_empty_stdout_command_error_and_outer_shell_capture(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            fx = AuditFixtureEnv(Path(tmp))
+        # Grab a guaranteed unbound ephemeral port for the empty-stdout failure test.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe_sock:
+            probe_sock.bind(("127.0.0.1", 0))
+            unbound_port = probe_sock.getsockname()[1]
 
-            # 1. Simulated empty-stdout netstat (exit 0, 0 bytes) -> distinct empty_output reason
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp), port=unbound_port)
+
+            # 1. Simulated empty-stdout netstat (exit 0, 0 bytes) on unbound port -> distinct empty_output reason
             make_executable(fx.netstat_stub, "#!/usr/bin/env sh\nexit 0\n")
             res_empty = fx.run_audit("--offline", "--json")
             self.assertEqual(res_empty.returncode, 1)
@@ -538,6 +547,26 @@ class TestAuditClaudeIp(unittest.TestCase):
             self.assertEqual(chk_empty["status"], "fail")
             self.assertEqual(chk_empty["details"].get("reason"), "empty_output")
             self.assertIn("empty output", chk_empty["summary"])
+
+            # 1b. Simulated empty-stdout netstat (exit 0, 0 bytes) WITH a real loopback LISTEN socket
+            # (reproduces Homebrew python3 child-process netstat behavior on macOS) -> PASS via tcp_connect_fallback
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listen_sock:
+                listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                listen_sock.bind(("127.0.0.1", 0))
+                listen_sock.listen(5)
+                bound_port = listen_sock.getsockname()[1]
+
+                bound_dir = Path(tmp) / "bound"
+                bound_dir.mkdir()
+                fx_bound = AuditFixtureEnv(bound_dir, port=bound_port)
+                make_executable(fx_bound.netstat_stub, "#!/usr/bin/env sh\nexit 0\n")
+                res_fallback = fx_bound.run_audit("--offline", "--json")
+                self.assertEqual(res_fallback.returncode, 0, res_fallback.stderr + res_fallback.stdout)
+                chk_fb = next(c for c in json.loads(res_fallback.stdout)["checks"] if c["id"] == "listener")
+                self.assertEqual(chk_fb["status"], "pass")
+                self.assertTrue(chk_fb["details"].get("listening"))
+                self.assertEqual(chk_fb["details"].get("method"), "tcp_connect_fallback")
+                self.assertTrue(chk_fb["details"].get("netstatEmpty"))
 
             # 2. Simulated non-zero exit -> distinct command_failed reason with returncode
             make_executable(fx.netstat_stub, "#!/usr/bin/env sh\nexit 42\n")
@@ -740,6 +769,7 @@ class TestAuditClaudeIp(unittest.TestCase):
             ["--pac-port"],
             ["--pac-file"],
             ["--claude-log"],
+            ["--claude-versions-dir"],
         ):
             res = subprocess.run([str(AUDIT_SCRIPT), *bad_args], capture_output=True, text=True, check=False)
             self.assertEqual(res.returncode, 2, f"Expected exit 2 for {bad_args}, got {res.returncode}: {res.stderr}")
@@ -772,6 +802,17 @@ class TestAuditClaudeIp(unittest.TestCase):
         merged_rules = sections["+rules"] + ["MATCH,DefaultProxy"]
         self.assertEqual(merged_rules[0], "AND,((PROCESS-NAME,Claude),(NETWORK,UDP),(DST-PORT,443)),REJECT")
         self.assertEqual(merged_rules[-1], "MATCH,DefaultProxy")
+        for extra_domain in (
+            "challenges.cloudflare.com",
+            "arkoselabs.com",
+            "datadoghq.com",
+            "statsig.com",
+            "statsigapi.net",
+            "growthbook.io",
+            "intercom.io",
+            "intercom.com",
+        ):
+            self.assertIn(f"DOMAIN-SUFFIX,{extra_domain},<YOUR_CLAUDE_FAIL_CLOSED_GROUP>", sections["+rules"])
 
         # 2. JS Override: placeholders, empty proxies without providers, with providers, unknown node, lockdown, idempotency
         js_path = TEMPLATES_DIR / "clash-party-override.js"
@@ -875,6 +916,8 @@ const failClosedHosts = [
   'firebaselogging.googleapis.com', 'iid.googleapis.com',
   'device-provisioning.googleapis.com', 'crashlyticsreports-pa.googleapis.com',
   'mcp.stripe.com',
+  'challenges.cloudflare.com', 'arkoselabs.com', 'datadoghq.com', 'http-intake.logs.datadoghq.com',
+  'statsig.com', 'statsigapi.net', 'growthbook.io', 'intercom.io', 'intercom.com',
 ];
 for (const h of failClosedHosts) {{
   const res = fn('https://' + h + '/', h);
@@ -920,11 +963,183 @@ assert.strictEqual(fn('https://example.com/', 'example.com'), 'PROXY 127.0.0.1:7
             self.assertEqual(res_missing.returncode, 1)
             self.assertIn("missing 1 core Anthropic domain", res_missing.stdout)
 
-            # 4. Online mode with scutil ProxyAutoConfigEnable=0 -> MUST FAIL
+            # 4. Older valid 18-domain PAC missing the 8 newly recommended verification/telemetry domains -> WARN (exit 0)
+            legacy_pac = Path(tmp) / "legacy-18.pac"
+            legacy_text = pac_path.read_text(encoding="utf-8")
+            for dom in (
+                "challenges.cloudflare.com",
+                "arkoselabs.com",
+                "datadoghq.com",
+                "statsig.com",
+                "statsigapi.net",
+                "growthbook.io",
+                "intercom.io",
+                "intercom.com",
+            ):
+                legacy_text = legacy_text.replace(f'"{dom}"', '"placeholder.invalid"')
+            legacy_pac.write_text(legacy_text, encoding="utf-8")
+            res_legacy = fx.run_audit("--offline", "--pac-file", str(legacy_pac), "--json")
+            self.assertEqual(res_legacy.returncode, 0, res_legacy.stdout + res_legacy.stderr)
+            pac_legacy = next(c for c in json.loads(res_legacy.stdout)["checks"] if c["id"] == "pac")
+            self.assertEqual(pac_legacy["status"], "warn")
+            self.assertEqual(pac_legacy["details"]["missingRecommendedDomainsCount"], 8)
+
+            # 5. Online mode with scutil ProxyAutoConfigEnable=0 -> MUST FAIL
             fx.set_scutil_pac(enabled=False)
             res_scutil = fx.run_audit("--json")
             self.assertEqual(res_scutil.returncode, 1)
             self.assertIn("ProxyAutoConfigEnable != 1", res_scutil.stdout)
+
+    def test_telemetry_env_and_stale_versions_checks(self):
+        all_telemetry_flags = {
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "DISABLE_TELEMETRY": "1",
+            "DISABLE_ERROR_REPORTING": "true",
+            "DISABLE_AUTOUPDATER": "1",
+            "DO_NOT_TRACK": "1",
+            "DISABLE_GROWTHBOOK": "1",
+            "CLAUDE_CODE_WITHHOLD_PRODUCT_EVENTS": "1",
+            "DISABLE_FEEDBACK_COMMAND": "true",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+
+            # 1. Default settings (0/8 privacy flags) -> telemetry_env WARN, stale_versions PASS, overall PASS (exit 0)
+            res_def = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_def.returncode, 0, res_def.stdout)
+            data_def = json.loads(res_def.stdout)
+            tel_def = next(c for c in data_def["checks"] if c["id"] == "telemetry_env")
+            self.assertEqual(tel_def["status"], "warn")
+            self.assertEqual(tel_def["details"]["enabledCount"], 0)
+            self.assertEqual(tel_def["details"]["totalCount"], 8)
+            sv_def = next(c for c in data_def["checks"] if c["id"] == "stale_versions")
+            self.assertEqual(sv_def["status"], "pass")
+            self.assertEqual(sv_def["details"]["staleCount"], 0)
+
+            # 2. Partial flags + secret value in a telemetry key -> WARN, secret NEVER echoed, non-"1"/"true" is False
+            secret_marker = "SECRET_TELEMETRY_VAL_881122"
+            fx.write_settings(
+                extra_env={
+                    "DISABLE_TELEMETRY": "1",
+                    "DO_NOT_TRACK": "true",
+                    "DISABLE_AUTOUPDATER": secret_marker,
+                }
+            )
+            res_part = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_part.returncode, 0, res_part.stdout)
+            self.assertNotIn(secret_marker, res_part.stdout + res_part.stderr)
+            tel_part = next(c for c in json.loads(res_part.stdout)["checks"] if c["id"] == "telemetry_env")
+            self.assertEqual(tel_part["status"], "warn")
+            self.assertEqual(tel_part["details"]["enabledCount"], 2)
+            self.assertTrue(tel_part["details"]["flags"]["DISABLE_TELEMETRY"])
+            self.assertTrue(tel_part["details"]["flags"]["DO_NOT_TRACK"])
+            self.assertFalse(tel_part["details"]["flags"]["DISABLE_AUTOUPDATER"])
+
+            # 3. All 8/8 flags enabled -> PASS
+            fx.write_settings(extra_env=all_telemetry_flags)
+            res_all = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_all.returncode, 0, res_all.stdout)
+            tel_all = next(c for c in json.loads(res_all.stdout)["checks"] if c["id"] == "telemetry_env")
+            self.assertEqual(tel_all["status"], "pass")
+            self.assertEqual(tel_all["details"]["enabledCount"], 8)
+
+            # 4. Stale unlinked binaries in versions dir -> WARN (overall still PASS)
+            fx.claude_versions_dir.mkdir(parents=True, exist_ok=True)
+            (fx.claude_versions_dir / "2.1.120").write_text("old-bin", encoding="utf-8")
+            (fx.claude_versions_dir / "2.1.121").write_text("old-bin", encoding="utf-8")
+            # Symlink active claude binary inside versions dir to verify active version is NOT flagged as stale
+            (fx.claude_versions_dir / "2.1.358").symlink_to(fx.bin_dir / "claude")
+            res_stale = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_stale.returncode, 0, res_stale.stdout)
+            sv_stale = next(c for c in json.loads(res_stale.stdout)["checks"] if c["id"] == "stale_versions")
+            self.assertEqual(sv_stale["status"], "warn")
+            self.assertEqual(sv_stale["details"]["totalCount"], 3)
+            self.assertEqual(sv_stale["details"]["staleCount"], 2)
+            self.assertEqual(sv_stale["details"]["staleVersions"], ["2.1.120", "2.1.121"])
+
+            # 5. Remove stale binaries leaving only active symlink -> PASS
+            (fx.claude_versions_dir / "2.1.120").unlink()
+            (fx.claude_versions_dir / "2.1.121").unlink()
+            res_clean = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_clean.returncode, 0, res_clean.stdout)
+            sv_clean = next(c for c in json.loads(res_clean.stdout)["checks"] if c["id"] == "stale_versions")
+            self.assertEqual(sv_clean["status"], "pass")
+            self.assertEqual(sv_clean["details"]["staleCount"], 0)
+
+    def test_shadowrocket_iphone_companion_template(self):
+        conf_path = TEMPLATES_DIR / "shadowrocket-iphone.conf"
+        self.assertTrue(conf_path.is_file(), "Missing templates/shadowrocket-iphone.conf")
+        text = conf_path.read_text(encoding="utf-8")
+
+        # Hardened [General] settings
+        for required_setting in (
+            "ipv6 = false",
+            "prefer-ipv6 = false",
+            "dns-direct-system = false",
+            "dns-direct-fallback-proxy = true",
+            "hijack-dns = 8.8.8.8:53, 8.8.4.4:53",
+            "udp-policy-not-supported-behaviour = REJECT",
+            "block-quic = all-proxy",
+            "bypass-system = true",
+        ):
+            self.assertIn(required_setting, text)
+
+        # 🔒 Anthropic group must be fallback ending in REJECT and never contain DIRECT
+        group_match = re.search(r"^🔒 Anthropic\s*=\s*(.+)$", text, re.MULTILINE)
+        self.assertIsNotNone(group_match, "Missing 🔒 Anthropic proxy group")
+        group_def = group_match.group(1)
+        self.assertTrue(group_def.startswith("fallback,"), f"Expected fallback group, got: {group_def}")
+        self.assertIn(",REJECT,", group_def)
+        self.assertNotIn("DIRECT", group_def)
+
+        # All core, verification, telemetry, Stripe, OAuth/FCM, and STUN rules pinned to 🔒 Anthropic
+        for rule in (
+            "DOMAIN-SUFFIX,anthropic.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,claude.ai,🔒 Anthropic",
+            "DOMAIN-SUFFIX,claude.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,claudeusercontent.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,claudemcpclient.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,claudemcpcontent.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,challenges.cloudflare.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,arkoselabs.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,siftscience.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,hcaptcha.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,datadoghq.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,statsig.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,statsigapi.net,🔒 Anthropic",
+            "DOMAIN-SUFFIX,growthbook.io,🔒 Anthropic",
+            "DOMAIN-SUFFIX,intercom.io,🔒 Anthropic",
+            "DOMAIN-SUFFIX,intercom.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,stripe.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,stripe.network,🔒 Anthropic",
+            "DOMAIN-SUFFIX,stripecdn.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,accounts.google.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,waa-pa.clients6.google.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,fcmtoken.googleapis.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,firebaseinstallations.googleapis.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,firebaselogging.googleapis.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,iid.googleapis.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,device-provisioning.googleapis.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,crashlyticsreports-pa.googleapis.com,🔒 Anthropic",
+            "DOMAIN-SUFFIX,net.coffee,🔒 Anthropic",
+            "DST-PORT,3478,🔒 Anthropic",
+            "DST-PORT,19302,🔒 Anthropic",
+        ):
+            self.assertIn(rule, text)
+
+        # Non-Claude AI stays OFF 🔒 Anthropic; apple.com is never routed to 🔒 Anthropic
+        self.assertIn("DOMAIN-SUFFIX,githubcopilot.com,Dev/Cloud", text)
+        self.assertIn("DOMAIN-SUFFIX,grok.com,General", text)
+        self.assertIn("DOMAIN-SUFFIX,x.ai,General", text)
+        self.assertNotIn("DOMAIN-SUFFIX,apple.com,🔒 Anthropic", text)
+
+        # Placeholder nodes present and zero personal emails or API keys
+        self.assertIn("YOUR_PRIMARY_US_NODE", text)
+        self.assertIn("YOUR_BACKUP_US_NODE", text)
+        self.assertNotIn("sk-ant-", text)
+        self.assertIsNone(
+            re.search(r"[A-Za-z0-9._%+-]+@(?:gmail|163|qq|icloud|outlook)\.[A-Za-z]{2,}", text, re.IGNORECASE)
+        )
 
     def test_lulu_pac_port_10000_and_claude_duet_presence_absence(self):
         with tempfile.TemporaryDirectory() as tmp:

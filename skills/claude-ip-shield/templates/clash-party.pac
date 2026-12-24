@@ -5,9 +5,12 @@
  *   http://127.0.0.1:10000/pac
  *
  * Fail-closed invariant:
- *   - All Anthropic, Claude Desktop, Claude Duet, OAuth, compliance, and FCM
- *     endpoints return ONLY CLAUDE_PROXY (PROXY 127.0.0.1:17896) with ZERO
- *     DIRECT fallback.
+ *   - All 26 Anthropic, Claude Desktop, Claude Duet, OAuth, verification,
+ *     telemetry, compliance, and FCM endpoints return ONLY CLAUDE_PROXY
+ *     (PROXY 127.0.0.1:17896) with ZERO DIRECT fallback.
+ *   - Keep mcp.stripe.com pinned here without breaking unrelated Stripe traffic;
+ *     during Claude billing/checkout, align checkout.stripe.com and
+ *     billing.stripe.com to the same clean region if needed.
  *   - Loopback, localhost, .local, and RFC1918/link-local/ULA private IPs stay
  *     DIRECT.
  *   - All other traffic routes to Clash Party's mixed port (default 7890).
@@ -40,7 +43,15 @@ var CLAUDE_FAIL_CLOSED_DOMAINS = [
   "iid.googleapis.com",
   "device-provisioning.googleapis.com",
   "crashlyticsreports-pa.googleapis.com",
-  "mcp.stripe.com"
+  "mcp.stripe.com",
+  "challenges.cloudflare.com",
+  "arkoselabs.com",
+  "datadoghq.com",
+  "statsig.com",
+  "statsigapi.net",
+  "growthbook.io",
+  "intercom.io",
+  "intercom.com"
 ];
 
 function isPrivateOrLoopbackHost(host) {

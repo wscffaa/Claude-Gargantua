@@ -115,7 +115,7 @@ Run the bundled read-only audit script before touching any host configuration (z
   <tr>
     <td width="46%">
       <h3>4. 30-Second Read-Only Audit</h3>
-      <p><code>audit_claude_ip.sh</code> decodes native <code>NSKeyedArchiver</code> LuLu plists, validates local PAC (<code>--pac-file</code> or live <code>scutil</code>), inspects <code>~/Library/Logs/Claude/main.log</code> for <code>[bootPreconnect]</code> and <code>ERR_INVALID_HANDLE</code>, and runs isolated <code>curl -q --noproxy ''</code> probes. Exits <code>0</code> pass, <code>1</code> fail, <code>2</code> bad args, <code>3</code> unverified.</p>
+      <p><code>audit_claude_ip.sh</code> decodes native <code>NSKeyedArchiver</code> LuLu plists, validates local PAC (<code>--pac-file</code> or live <code>scutil</code>), checks optional privacy env flags (<code>telemetry_env</code>) and stale unlinked CLI binaries (<code>stale_versions</code>), inspects <code>~/Library/Logs/Claude/main.log</code> for <code>[bootPreconnect]</code> and <code>ERR_INVALID_HANDLE</code>, and runs isolated <code>curl -q --noproxy ''</code> probes. Exits <code>0</code> pass, <code>1</code> fail, <code>2</code> bad args, <code>3</code> unverified.</p>
     </td>
     <td width="54%">
       <img alt="Claude-Gargantua read-only terminal audit demo" src=".github/assets/audit-demo.gif" width="100%" />
@@ -163,10 +163,10 @@ Pass `--json` for compact machine-readable output (`schemaVersion: 1`, strictly 
 
 | Layer | Component | Enforced Fail-Closed Contract |
 |---|---|---|
-| Layer 1 | Clash Party (`clash-party-override.js` / `.yaml` + `clash-party.pac`) | Dedicated `127.0.0.1:17896` (`udp: false`) pinned to a `fallback` group ending in `REJECT` (`empty-fallback: REJECT`, never `DIRECT`); blocks Claude/Aibo UDP/443 (QUIC); routes Claude processes, Anthropic domains, and STUN ports (`3478`, `19302`); serves fail-closed local PAC (`http://127.0.0.1:10000/pac`) routing 18 Anthropic/OAuth/FCM/compliance endpoints strictly to `PROXY 127.0.0.1:17896` with zero `DIRECT` fallback |
-| Layer 2 | `~/.claude/settings.json` | Pins `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` to `http://127.0.0.1:17896` with unported IPv4/IPv6 loopback (`localhost,127.0.0.1,::1`) and zero `*` or Anthropic domain bypasses |
+| Layer 1 | Clash Party (`clash-party-override.js` / `.yaml` + `clash-party.pac`) | Dedicated `127.0.0.1:17896` (`udp: false`) pinned to a `fallback` group ending in `REJECT` (`empty-fallback: REJECT`, never `DIRECT`); blocks Claude/Aibo UDP/443 (QUIC); routes Claude processes, Anthropic domains, 8 verification/telemetry domains, and STUN ports (`3478`, `19302`) while keeping non-Claude P2P STUN and other AI tools off the residential group; serves fail-closed local PAC (`http://127.0.0.1:10000/pac`) routing 26 Anthropic/OAuth/verification/telemetry/FCM/compliance endpoints strictly to `PROXY 127.0.0.1:17896` with zero `DIRECT` fallback |
+| Layer 2 | `~/.claude/settings.json` | Pins `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` to `http://127.0.0.1:17896` with unported IPv4/IPv6 loopback (`localhost,127.0.0.1,::1`) and zero `*` or Anthropic domain bypasses; optional privacy flags audited non-destructively (note: `claude remote-control` requires telemetry ON) |
 | Layer 3 | LuLu v4.6.0+ Passive Mode | `disabled=false`, `passiveMode=true`, `passiveModeAction=0` (allow unmatched non-Claude apps without pop-ups), `passiveModeRules=0`, `allowLocalHost=false`, `useAllowList=false`; `com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, and (if installed) `com.anthropic.aibo.macOS` allowed ONLY to `127.0.0.1:17896` + `127.0.0.1:10000`; `com.anthropic.claude-code` allowed ONLY to `127.0.0.1:17896`; `ShipIt`, `chrome_crashpad_handler`, and 2 directory fallbacks blocked `*:*` |
-| Layer 4 | Read-Only Audit & Browser Check | `audit_claude_ip.sh` decodes native `NSKeyedArchiver` plists, validates local PAC (`--pac-file` or live `scutil`), inspects `~/Library/Logs/Claude/main.log` (`[bootPreconnect]` / `ERR_INVALID_HANDLE`), runs isolated `curl -q --noproxy ''` probes, and pairs with `https://ip.net.coffee/claude/` |
+| Layer 4 | Read-Only Audit & Browser Check | `audit_claude_ip.sh` decodes native `NSKeyedArchiver` plists, validates local PAC (`--pac-file` or live `scutil`), checks `telemetry_env` and `stale_versions`, inspects `~/Library/Logs/Claude/main.log` (`[bootPreconnect]` / `ERR_INVALID_HANDLE`), runs isolated `curl -q --noproxy ''` probes, and pairs with `https://ip.net.coffee/claude/` |
 
 ## How It Compares
 
@@ -214,6 +214,20 @@ When LuLu sets `allowLocalHost: false` and Clash Party uses macOS System PAC (`h
 <summary>Known macOS diagnostic nuances (<code>lsof</code> root visibility &amp; <code>.0</code> Fake-IP routes)</summary>
 
 Non-root `lsof` cannot see port `17896` because Clash Party TUN runs `mihomo` as `root`; verify with `netstat -an -p tcp | grep 17896` (as both `audit_claude_ip.sh` and `claude-leak-check` `0.1.3`/`0.2.0` do). On macOS, `route -n get 198.18.4.0` diverges from `route -n get 198.18.4.1` (`utun`) for `.0`-ending Fake-IPs; inspect `netstat -rn` and Clash Party's live Connections log to verify TUN routing, and verify the dedicated proxy chain separately via `curl -q --silent --show-error --noproxy '' --proxy http://127.0.0.1:17896 --max-time 8 https://claude.ai/cdn-cgi/trace`.
+
+</details>
+
+<details>
+<summary>Claude Code <code>v2.1.358</code> telemetry, <code>remote-control</code>, and clean residential IP notes</summary>
+
+Direct inspection of Claude Code `v2.1.358` on macOS found no literal or XOR-91 `Asia/Shanghai` prompt steganography; standard Datadog, event logging, GrowthBook, `device_id`, and `Intl.DateTimeFormat().resolvedOptions().timeZone` remain, so pinning verification and telemetry domains (`challenges.cloudflare.com`, `arkoselabs.com`, `datadoghq.com`, `statsig.com`, `statsigapi.net`, `growthbook.io`, `intercom.io`, `intercom.com`) to the same exit IP avoids split-IP correlation. If you use `claude remote-control`, keep telemetry enabled (it refuses to start when `DISABLE_TELEMETRY`, `DO_NOT_TRACK`, or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` are set). Keep non-Claude P2P STUN (`easytier-core`) and unrelated AI tools (`codeium`, `cline`, `devin`, `grok`, `x.ai`) off your dedicated residential group.
+
+</details>
+
+<details>
+<summary>iPhone Shadowrocket companion (Claude iOS &amp; Claude Duet iOS)</summary>
+
+`Claude-Gargantua` stays macOS-primary for full four-layer protection and includes a sanitized **iPhone Shadowrocket companion** ([skills/claude-ip-shield/templates/shadowrocket-iphone.conf](skills/claude-ip-shield/templates/shadowrocket-iphone.conf) and [skills/claude-ip-shield/references/iphone-shadowrocket.md](skills/claude-ip-shield/references/iphone-shadowrocket.md)) covering both the **Claude iOS App** and **Claude Duet (`Aibo`) iOS App** (`fallback -> REJECT`, `ipv6 = false`, `block-quic = all-proxy`, `udp-policy-not-supported-behaviour = REJECT`, verification/telemetry/Stripe/OAuth/FCM/STUN pinning, and non-Claude AI separation). Note the iOS security boundary: iOS does not allow a LuLu-style per-app kernel firewall (`*:* -> Block`), so Shadowrocket is a rule-level fail-closed companion rather than a 100% equivalent to macOS four-layer isolation; enable `Connect On Demand`, disable iCloud Private Relay, and check `https://ip.net.coffee/claude/` in Safari before launching Claude or Claude Duet.
 
 </details>
 

@@ -2,6 +2,19 @@
 
 All notable changes to `Claude-Gargantua` (formerly `claude-ip-shield`) are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.2] - 2026-12-24
+
+### Fixed
+
+- Fixed the remaining `listener` false `FAIL` in `skills/claude-ip-shield/scripts/audit_claude_ip.sh` when the script is spawned as a child process of Homebrew `python3` (`/opt/homebrew/bin/python3`), where `/usr/sbin/netstat -an -p tcp` still exits `0` with `0` bytes even in the outer shell. When `netstat` exits `0` with empty stdout, the audit now runs a read-only loopback TCP connect probe on `127.0.0.1:<port>` to distinguish a real `LISTEN` socket (`method: "tcp_connect_fallback"`) from an unreachable port (`reason: "empty_output"`).
+
+### Added
+
+- Expanded `templates/clash-party.pac`, `templates/clash-party-override.yaml`, and `templates/clash-party-override.js` with 8 verification, Turnstile, support, and CLI telemetry domains (`challenges.cloudflare.com`, `arkoselabs.com`, `datadoghq.com`, `statsig.com`, `statsigapi.net`, `growthbook.io`, `intercom.io`, `intercom.com`; 26 PAC domains total) while keeping `mcp.stripe.com` pinned without breaking unrelated Stripe traffic. `audit_claude_ip.sh` emits `WARN` (not `FAIL`) when an older valid 18-domain PAC omits these 8 domains and `PASS` when all 26 are present.
+- Added two non-breaking read-only checks to `audit_claude_ip.sh` (`pass`/`warn` only, zero secret values printed): `telemetry_env` (checks the 8 recommended privacy/telemetry env flags in `~/.claude/settings.json` strictly as `"1"`/`"true"`) and `stale_versions` (`--claude-versions-dir`, scans `~/.local/share/claude/versions/` for stale unlinked binaries).
+- Added a sanitized **iPhone Shadowrocket companion solution** covering both the **Claude iOS App** and **Claude Duet (`Aibo`) iOS App**: `skills/claude-ip-shield/templates/shadowrocket-iphone.conf` (`ipv6 = false`, `block-quic = all-proxy`, `udp-policy-not-supported-behaviour = REJECT`, `🔒 Anthropic` `fallback -> REJECT`, verification/telemetry/Stripe/OAuth/FCM/STUN pinning, non-Claude AI separation) and `skills/claude-ip-shield/references/iphone-shadowrocket.md` (with explicit iOS vs. macOS security boundary noting iOS lacks a LuLu-style per-app kernel firewall).
+- Documented Claude Code `v2.1.358` verification findings (no literal or XOR-91 `Asia/Shanghai` prompt steganography found; standard Datadog, event logging, GrowthBook, `device_id`, and `Intl.DateTimeFormat().resolvedOptions().timeZone` remain; `claude remote-control` requires telemetry enabled) and guidance on keeping P2P STUN and non-Claude AI tools off the dedicated residential group.
+
 ## [1.2.1] - 2026-12-21
 
 ### Fixed

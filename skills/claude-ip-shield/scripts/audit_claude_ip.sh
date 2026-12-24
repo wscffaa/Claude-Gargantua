@@ -15,6 +15,7 @@ LULU_PLIST_PATH="/Library/Objective-See/LuLu/preferences.plist"
 LULU_RULES_PATH="/Library/Objective-See/LuLu/rules.plist"
 LULU_RULES_EXPLICIT=0
 CLAUDE_LOG_PATH="${HOME}/Library/Logs/Claude/main.log"
+CLAUDE_VERSIONS_DIR="${AUDIT_CLAUDE_VERSIONS_DIR:-${HOME}/.local/share/claude/versions}"
 
 APPS_DIR="${AUDIT_APPS_DIR:-/Applications}"
 NETSTAT_CMD="${AUDIT_NETSTAT_CMD:-netstat}"
@@ -40,6 +41,8 @@ Options:
   --lulu-plist <path>    Path to LuLu preferences plist (default: /Library/Objective-See/LuLu/preferences.plist)
   --lulu-rules <path>    Path to LuLu NSKeyedArchiver rules plist (default: active profile or /Library/Objective-See/LuLu/rules.plist)
   --claude-log <path>    Path to Claude Desktop main.log (default: ~/Library/Logs/Claude/main.log)
+  --claude-versions-dir <path>
+                         Path to Claude Code versions directory (default: ~/.local/share/claude/versions)
 
 Examples:
   ./audit_claude_ip.sh
@@ -121,6 +124,11 @@ while [[ $# -gt 0 ]]; do
       CLAUDE_LOG_PATH="$2"
       shift 2
       ;;
+    --claude-versions-dir)
+      [[ $# -ge 2 ]] || die_usage "--claude-versions-dir requires a value"
+      CLAUDE_VERSIONS_DIR="$2"
+      shift 2
+      ;;
     *)
       die_usage "unknown option: $1"
       ;;
@@ -184,6 +192,7 @@ export AUDIT_LULU_PLIST_PATH="$LULU_PLIST_PATH"
 export AUDIT_LULU_RULES_PATH="$LULU_RULES_PATH"
 export AUDIT_LULU_RULES_EXPLICIT="$LULU_RULES_EXPLICIT"
 export AUDIT_CLAUDE_LOG_PATH="$CLAUDE_LOG_PATH"
+export AUDIT_CLAUDE_VERSIONS_DIR_RESOLVED="$CLAUDE_VERSIONS_DIR"
 export AUDIT_APPS_DIR_RESOLVED="$APPS_DIR"
 export AUDIT_NETSTAT_CMD_RESOLVED="$NETSTAT_CMD"
 export AUDIT_NETSTAT_SHELL_STATUS="$NETSTAT_SHELL_STATUS"
@@ -198,6 +207,7 @@ import os
 import plistlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
 
@@ -214,6 +224,7 @@ LULU_PLIST_PATH = os.environ["AUDIT_LULU_PLIST_PATH"]
 LULU_RULES_PATH = os.environ["AUDIT_LULU_RULES_PATH"]
 LULU_RULES_EXPLICIT = os.environ["AUDIT_LULU_RULES_EXPLICIT"] == "1"
 CLAUDE_LOG_PATH = os.environ["AUDIT_CLAUDE_LOG_PATH"]
+CLAUDE_VERSIONS_DIR = os.environ["AUDIT_CLAUDE_VERSIONS_DIR_RESOLVED"]
 APPS_DIR = os.environ["AUDIT_APPS_DIR_RESOLVED"]
 NETSTAT_CMD = os.environ["AUDIT_NETSTAT_CMD_RESOLVED"]
 NETSTAT_SHELL_STATUS = os.environ.get("AUDIT_NETSTAT_SHELL_STATUS", "not_run")
@@ -233,6 +244,27 @@ PROTECTED_DOMAINS = (
     "claudemcpclient.com",
     "claudemcpcontent.com",
 )
+RECOMMENDED_VERIFICATION_TELEMETRY_DOMAINS = (
+    "challenges.cloudflare.com",
+    "arkoselabs.com",
+    "datadoghq.com",
+    "statsig.com",
+    "statsigapi.net",
+    "growthbook.io",
+    "intercom.io",
+    "intercom.com",
+)
+TELEMETRY_ENV_KEYS = (
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "DISABLE_TELEMETRY",
+    "DISABLE_ERROR_REPORTING",
+    "DISABLE_AUTOUPDATER",
+    "DO_NOT_TRACK",
+    "DISABLE_GROWTHBOOK",
+    "CLAUDE_CODE_WITHHOLD_PRODUCT_EVENTS",
+    "DISABLE_FEEDBACK_COMMAND",
+)
+SAFE_VERSION_NAME_RE = re.compile(r"^[0-9A-Za-z._-]{1,64}$")
 CATCH_ALL_BYPASS_TOKENS = {"*", ".*", "com", ".com", "ai", ".ai"}
 ANTHROPIC_TEAM_ID = "Q6L2SF6YDW"
 
@@ -308,6 +340,17 @@ def check_software():
         )
 
 
+def probe_loopback_tcp_listener(port, timeout=2.0):
+    """Read-only loopback TCP connect probe used ONLY when netstat exits 0 with empty stdout."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True, "connected"
+    except OSError as exc:
+        if exc.errno is not None:
+            return False, f"errno_{exc.errno}"
+        return False, type(exc).__name__
+
+
 def check_listener():
     # Match both macOS (127.0.0.1.17896 ... LISTEN) and Linux (127.0.0.1:17896 ... LISTEN).
     pattern = re.compile(rf"127\.0\.0\.1[\.:]{PORT}\b.*\bLISTEN\b")
@@ -370,12 +413,24 @@ def check_listener():
             return
 
         if not proc.stdout.strip():
-            add_check(
-                "listener",
-                "fail",
-                "netstat returned empty output (unable to inspect TCP listeners)",
-                {"port": PORT, "listening": False, "reason": "empty_output"},
-            )
+            # On macOS, netstat -an -p tcp can silently return 0 bytes with exit 0 when
+            # spawned under ad-hoc-signed Homebrew python3. Fall back to a read-only
+            # loopback TCP connect probe on 127.0.0.1:PORT ONLY in this empty-stdout case.
+            connected, probe_status = probe_loopback_tcp_listener(PORT)
+            if connected:
+                add_check(
+                    "listener",
+                    "pass",
+                    f"Dedicated loopback listener active on 127.0.0.1:{PORT} (verified via loopback TCP probe; netstat returned empty output)",
+                    {"port": PORT, "listening": True, "method": "tcp_connect_fallback", "netstatEmpty": True},
+                )
+            else:
+                add_check(
+                    "listener",
+                    "fail",
+                    f"netstat returned empty output and no LISTEN socket accepted TCP connections on 127.0.0.1:{PORT}",
+                    {"port": PORT, "listening": False, "reason": "empty_output", "tcpProbe": probe_status},
+                )
             return
 
         lines = proc.stdout.splitlines()
@@ -386,7 +441,7 @@ def check_listener():
             "listener",
             "pass",
             f"Dedicated loopback listener active on 127.0.0.1:{PORT}",
-            {"port": PORT, "listening": True},
+            {"port": PORT, "listening": True, "method": "netstat"},
         )
     else:
         add_check(
@@ -1085,6 +1140,10 @@ def validate_pac_content(pac_text):
         d for d in PROTECTED_DOMAINS
         if d not in lowered_strings and not any(s.endswith("." + d) for s in lowered_strings)
     ]
+    missing_recommended_domains = [
+        d for d in RECOMMENDED_VERIFICATION_TELEMETRY_DOMAINS
+        if d not in lowered_strings and not any(s.endswith("." + d) for s in lowered_strings)
+    ]
 
     issues = []
     if not has_find_proxy:
@@ -1101,6 +1160,8 @@ def validate_pac_content(pac_text):
         "hasDedicatedProxy": has_dedicated_proxy,
         "hasDirectFallbackOnClaudeProxy": has_direct_fallback,
         "missingCoreDomainsCount": len(missing_core_domains),
+        "missingRecommendedDomainsCount": len(missing_recommended_domains),
+        "missingRecommendedDomains": missing_recommended_domains,
     }
     return len(issues) == 0, issues, details
 
@@ -1123,15 +1184,23 @@ def check_pac():
             return
         ok, issues, details = validate_pac_content(pac_text)
         details["mode"] = "file"
-        if ok:
+        if not ok:
+            add_check("pac", "fail", "PAC validation failed: " + "; ".join(issues), details)
+        elif details["missingRecommendedDomainsCount"] > 0:
+            missing_list = ", ".join(details["missingRecommendedDomains"])
             add_check(
                 "pac",
-                "pass",
-                f"PAC file verified fail-closed for 127.0.0.1:{PORT} with zero DIRECT fallback on Anthropic domains",
+                "warn",
+                f"PAC file verified fail-closed for 127.0.0.1:{PORT}, but missing {details['missingRecommendedDomainsCount']} recommended verification/telemetry domain(s): {missing_list}",
                 details,
             )
         else:
-            add_check("pac", "fail", "PAC validation failed: " + "; ".join(issues), details)
+            add_check(
+                "pac",
+                "pass",
+                f"PAC file verified fail-closed for 127.0.0.1:{PORT} with zero DIRECT fallback and all recommended verification/telemetry domains",
+                details,
+            )
         return
 
     if OFFLINE:
@@ -1204,15 +1273,23 @@ def check_pac():
         details["pacFetched"] = False
         issues.append(f"timed out fetching local PAC from 127.0.0.1:{PAC_PORT}")
 
-    if not issues:
+    if issues:
+        add_check("pac", "fail", "PAC audit failed: " + "; ".join(issues), details)
+    elif details.get("missingRecommendedDomainsCount", 0) > 0:
+        missing_list = ", ".join(details["missingRecommendedDomains"])
         add_check(
             "pac",
-            "pass",
-            f"Local PAC on 127.0.0.1:{PAC_PORT} verified fail-closed for 127.0.0.1:{PORT} with zero DIRECT fallback",
+            "warn",
+            f"Local PAC on 127.0.0.1:{PAC_PORT} verified fail-closed for 127.0.0.1:{PORT}, but missing {details['missingRecommendedDomainsCount']} recommended verification/telemetry domain(s): {missing_list}",
             details,
         )
     else:
-        add_check("pac", "fail", "PAC audit failed: " + "; ".join(issues), details)
+        add_check(
+            "pac",
+            "pass",
+            f"Local PAC on 127.0.0.1:{PAC_PORT} verified fail-closed for 127.0.0.1:{PORT} with zero DIRECT fallback and all recommended verification/telemetry domains",
+            details,
+        )
 
 
 def check_claude_desktop_log():
@@ -1280,6 +1357,144 @@ def check_claude_desktop_log():
             "claude_desktop_log",
             "pass",
             f"Claude Desktop main.log healthy (latest bootPreconnect={latest_mode}, ERR_INVALID_HANDLE=0)",
+            details,
+        )
+
+
+def check_telemetry_env():
+    """Check presence of recommended non-secret privacy/telemetry env flags (strictly booleans; never fail)."""
+    remote_control_note = (
+        "claude remote-control requires telemetry enabled (unset DISABLE_TELEMETRY, DO_NOT_TRACK, "
+        "and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC when using remote-control)"
+    )
+    if not os.path.exists(SETTINGS_PATH):
+        add_check(
+            "telemetry_env",
+            "warn",
+            "Claude settings file not found; unable to check optional privacy/telemetry env flags",
+            {"settingsAvailable": False, "enabledCount": 0, "totalCount": len(TELEMETRY_ENV_KEYS)},
+        )
+        return
+
+    try:
+        with open(SETTINGS_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        add_check(
+            "telemetry_env",
+            "warn",
+            "Claude settings JSON unreadable; unable to check optional privacy/telemetry env flags",
+            {"settingsAvailable": False, "enabledCount": 0, "totalCount": len(TELEMETRY_ENV_KEYS)},
+        )
+        return
+
+    env = data.get("env") if isinstance(data, dict) else None
+    if not isinstance(env, dict):
+        add_check(
+            "telemetry_env",
+            "warn",
+            "Claude settings JSON missing 'env' object; optional privacy/telemetry env flags not set",
+            {"settingsAvailable": True, "enabledCount": 0, "totalCount": len(TELEMETRY_ENV_KEYS)},
+        )
+        return
+
+    # Strictly check string "1" or "true" (case-insensitive); emit ONLY key names and booleans.
+    flags = {}
+    missing = []
+    for key in TELEMETRY_ENV_KEYS:
+        raw_val = env.get(key)
+        enabled = isinstance(raw_val, str) and raw_val.strip().lower() in ("1", "true")
+        flags[key] = enabled
+        if not enabled:
+            missing.append(key)
+
+    enabled_count = len(TELEMETRY_ENV_KEYS) - len(missing)
+    details = {
+        "settingsAvailable": True,
+        "flags": flags,
+        "enabledCount": enabled_count,
+        "totalCount": len(TELEMETRY_ENV_KEYS),
+        "remoteControlNote": remote_control_note,
+    }
+    if not missing:
+        add_check(
+            "telemetry_env",
+            "pass",
+            f"All {enabled_count}/{len(TELEMETRY_ENV_KEYS)} recommended privacy/telemetry env flags enabled in settings.json",
+            details,
+        )
+    else:
+        add_check(
+            "telemetry_env",
+            "warn",
+            f"{enabled_count}/{len(TELEMETRY_ENV_KEYS)} recommended privacy/telemetry env flags enabled in settings.json (missing: {', '.join(missing)}; note: claude remote-control requires telemetry ON)",
+            details,
+        )
+
+
+def check_stale_versions():
+    """Scan ~/.local/share/claude/versions/ for stale unlinked binaries (read-only; pass or warn only)."""
+    if not CLAUDE_VERSIONS_DIR or not os.path.isdir(CLAUDE_VERSIONS_DIR):
+        add_check(
+            "stale_versions",
+            "pass",
+            "No stale Claude Code binaries found in versions directory",
+            {"exists": False, "totalCount": 0, "staleCount": 0},
+        )
+        return
+
+    try:
+        entries = sorted(os.listdir(CLAUDE_VERSIONS_DIR))
+    except OSError as exc:
+        add_check(
+            "stale_versions",
+            "warn",
+            f"Unable to list Claude versions directory ({type(exc).__name__})",
+            {"exists": True, "readable": False, "totalCount": 0, "staleCount": 0},
+        )
+        return
+
+    claude_bin = shutil.which("claude")
+    active_real = os.path.realpath(claude_bin) if claude_bin else None
+
+    total_count = 0
+    stale_names = []
+    for name in entries:
+        if name.startswith("."):
+            continue
+        full_path = os.path.join(CLAUDE_VERSIONS_DIR, name)
+        if not (os.path.isfile(full_path) or os.path.islink(full_path)):
+            continue
+        total_count += 1
+        try:
+            entry_real = os.path.realpath(full_path)
+        except OSError:
+            entry_real = full_path
+        if active_real and entry_real == active_real:
+            continue
+        stale_names.append(name if SAFE_VERSION_NAME_RE.match(name) else "<redacted>")
+
+    details = {
+        "exists": True,
+        "readable": True,
+        "totalCount": total_count,
+        "staleCount": len(stale_names),
+        "staleVersions": stale_names[:20],
+    }
+    if not stale_names:
+        add_check(
+            "stale_versions",
+            "pass",
+            "No stale unlinked Claude Code binaries found in versions directory",
+            details,
+        )
+    else:
+        preview = ", ".join(stale_names[:5])
+        suffix = f" (+{len(stale_names) - 5} more)" if len(stale_names) > 5 else ""
+        add_check(
+            "stale_versions",
+            "warn",
+            f"Found {len(stale_names)} stale unlinked Claude Code binary/binaries in versions directory ({preview}{suffix}); consider removing unused older versions",
             details,
         )
 
@@ -1402,6 +1617,8 @@ check_lulu_preferences()
 check_lulu_rules()
 check_pac()
 check_claude_desktop_log()
+check_telemetry_env()
+check_stale_versions()
 check_live_probes()
 
 counts = {"pass": 0, "warn": 0, "unverified": 0, "fail": 0, "skip": 0}
