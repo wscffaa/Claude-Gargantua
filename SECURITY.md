@@ -16,4 +16,4 @@ Include reproduction steps, macOS version, Clash Party and LuLu versions, and sa
 ## Scope and Non-Goals
 
 - In scope: `skills/claude-ip-shield/scripts/audit_claude_ip.sh` secret/path sanitization, LuLu `NSKeyedArchiver` rule verification logic, Clash Party fail-closed templates (`clash-party-override.js` and `clash-party-override.yaml`), and `curl` proxy isolation.
-- Out of scope: upstream vulnerabilities in Clash Party, mihomo, LuLu, Claude Desktop, or Claude Code CLI (report those directly to their respective maintainers), and non-macOS platforms (`Claude-Gargantua` is macOS Only).
+- Out of scope: upstream vulnerabilities in Clash Party, mihomo, LuLu, Shadowrocket, sing-box, Claude Desktop, or Claude Code CLI (report those directly to their respective maintainers), and unsupported platforms outside the documented macOS primary skill, iPhone Shadowrocket companion template, and community opt-in Windows CLI example.
