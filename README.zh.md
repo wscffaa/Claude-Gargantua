@@ -81,6 +81,8 @@ npx skills add wscffaa/Claude-Gargantua
 ./skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline
 ```
 
+需要离线安装包或独立模板？可直接从 [GitHub Releases](https://github.com/wscffaa/Claude-Gargantua/releases) 下载 macOS Skill 压缩包、脱敏 `shadowrocket-iphone.conf`、Windows CLI 示例压缩包与 `SHA256SUMS.txt`。
+
 ## 核心特性一览
 
 <table>

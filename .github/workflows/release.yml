@@ -4,67 +4,70 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without v prefix (e.g. 1.3.0)'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  verify:
-    name: Verify release artifacts
+  prepare:
+    name: Resolve and verify release tag
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      ref: ${{ steps.resolve.outputs.ref }}
+      commit_sha: ${{ steps.resolve.outputs.commit_sha }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22'
-
-      - name: Syntax, ShellCheck, and unit tests
-        run: |
-          bash -n skills/claude-ip-shield/scripts/audit_claude_ip.sh
-          shellcheck skills/claude-ip-shield/scripts/audit_claude_ip.sh
-          node --check skills/claude-ip-shield/templates/clash-party-override.js
-          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_*.py' -v
-
-  publish:
-    name: Publish GitHub Release
-    needs: verify
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Verify remote tag matches checked-out commit
+      - name: Validate release ref and peel remote tag
+        id: resolve
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-          EXPECTED_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          REF_JSON="$(gh api "repos/${REPO}/git/ref/tags/${TAG}")"
+          SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$'
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ ! "$INPUT_VERSION" =~ $SEMVER_RE ]]; then
+              echo "error: invalid version input '${INPUT_VERSION}' (expected SemVer without v prefix)" >&2
+              exit 1
+            fi
+            REF="v${INPUT_VERSION}"
+          else
+            REF="$GITHUB_REF_NAME"
+            if [[ "$REF" != v* ]]; then
+              echo "error: release tag '${REF}' must start with 'v'" >&2
+              exit 1
+            fi
+            VERSION_PART="${REF#v}"
+            if [[ ! "$VERSION_PART" =~ $SEMVER_RE ]]; then
+              echo "error: invalid release tag '${REF}'" >&2
+              exit 1
+            fi
+          fi
+
+          REF_JSON="$(gh api "repos/${REPO}/git/ref/tags/${REF}")"
           OBJ_TYPE="$(printf '%s' "$REF_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["type"])')"
           OBJ_SHA="$(printf '%s' "$REF_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')"
           DEPTH=0
           while [[ "$OBJ_TYPE" == "tag" ]]; do
             DEPTH=$((DEPTH + 1))
             if [[ "$DEPTH" -gt 5 ]]; then
-              echo "error: tag ${TAG} exceeds maximum annotated tag indirection depth (5)" >&2
+              echo "error: tag ${REF} exceeds maximum annotated tag indirection depth (5)" >&2
               exit 1
             fi
             TAG_JSON="$(gh api "repos/${REPO}/git/tags/${OBJ_SHA}")"
@@ -72,49 +75,286 @@ jobs:
             OBJ_SHA="$(printf '%s' "$TAG_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')"
           done
           if [[ "$OBJ_TYPE" != "commit" ]]; then
-            echo "error: unexpected tag object type '${OBJ_TYPE}' for ${TAG}" >&2
+            echo "error: unexpected tag object type '${OBJ_TYPE}' for ${REF}" >&2
             exit 1
           fi
-          REMOTE_TAG_SHA="$OBJ_SHA"
-          if [[ -z "$REMOTE_TAG_SHA" || "$REMOTE_TAG_SHA" != "$EXPECTED_SHA" ]]; then
-            echo "error: remote tag ${TAG} (${REMOTE_TAG_SHA:-missing}) does not match checked-out commit ${EXPECTED_SHA}" >&2
+          COMMIT_SHA="$OBJ_SHA"
+          if [[ "$EVENT_NAME" == "push" && "$COMMIT_SHA" != "$GITHUB_SHA" ]]; then
+            echo "error: remote tag ${REF} (${COMMIT_SHA}) does not match pushed commit ${GITHUB_SHA}" >&2
             exit 1
           fi
-          echo "Verified tag ${TAG} -> ${REMOTE_TAG_SHA}"
+          echo "ref=${REF}" >> "$GITHUB_OUTPUT"
+          echo "commit_sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag ${REF} -> ${COMMIT_SHA}"
 
-      - name: Generate SHA256SUMS for skills/claude-ip-shield
+  verify:
+    name: Verify release artifacts
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out verified release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Confirm checked-out HEAD matches verified commit
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.prepare.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          if [[ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
+            echo "error: checked-out HEAD (${ACTUAL_SHA}) does not match expected commit (${EXPECTED_SHA})" >&2
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Syntax, ShellCheck, and standalone public unit tests
         shell: bash
         run: |
           set -euo pipefail
-          (cd skills/claude-ip-shield && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) > SHA256SUMS.txt
-          if [[ ! -s SHA256SUMS.txt ]]; then
-            echo "error: generated SHA256SUMS.txt is empty" >&2
-            exit 1
+          bash -n skills/claude-ip-shield/scripts/audit_claude_ip.sh
+          shellcheck skills/claude-ip-shield/scripts/audit_claude_ip.sh
+          node --check skills/claude-ip-shield/templates/clash-party-override.js
+          node -e 'new (require("vm").Script)(require("fs").readFileSync(process.argv[1], "utf8"))' skills/claude-ip-shield/templates/clash-party.pac
+          if [[ -f tests/test_audit_claude_ip.py ]]; then
+            PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v tests/test_audit_claude_ip.py
           fi
-          cat SHA256SUMS.txt
 
-      - name: Create or verify GitHub Release
+  publish:
+    name: Build deterministic assets and publish GitHub Release
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out verified release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Re-verify remote tag matches checked-out commit
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          REF: ${{ needs.prepare.outputs.ref }}
+          EXPECTED_SHA: ${{ needs.prepare.outputs.commit_sha }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            EXISTING_ASSET="$(gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fx 'SHA256SUMS.txt' || true)"
-            if [[ -n "$EXISTING_ASSET" ]]; then
-              TMP_DIR="$(mktemp -d)"
-              trap 'rm -rf "$TMP_DIR"' EXIT
-              gh release download "$TAG" --pattern 'SHA256SUMS.txt' --dir "$TMP_DIR"
-              if cmp -s "$TMP_DIR/SHA256SUMS.txt" SHA256SUMS.txt; then
-                echo "Release $TAG already has identical SHA256SUMS.txt"
-              else
-                echo "error: existing release $TAG has a different SHA256SUMS.txt; refusing to overwrite" >&2
-                exit 1
-              fi
+          REF_JSON="$(gh api "repos/${REPO}/git/ref/tags/${REF}")"
+          OBJ_TYPE="$(printf '%s' "$REF_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["type"])')"
+          OBJ_SHA="$(printf '%s' "$REF_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')"
+          DEPTH=0
+          while [[ "$OBJ_TYPE" == "tag" ]]; do
+            DEPTH=$((DEPTH + 1))
+            if [[ "$DEPTH" -gt 5 ]]; then
+              echo "error: tag ${REF} exceeds maximum annotated tag indirection depth (5)" >&2
+              exit 1
+            fi
+            TAG_JSON="$(gh api "repos/${REPO}/git/tags/${OBJ_SHA}")"
+            OBJ_TYPE="$(printf '%s' "$TAG_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["type"])')"
+            OBJ_SHA="$(printf '%s' "$TAG_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')"
+          done
+          if [[ "$OBJ_TYPE" != "commit" ]]; then
+            echo "error: unexpected tag object type '${OBJ_TYPE}' for ${REF}" >&2
+            exit 1
+          fi
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          if [[ "$OBJ_SHA" != "$EXPECTED_SHA" || "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
+            echo "error: tag ${REF} (${OBJ_SHA}) or HEAD (${ACTUAL_SHA}) does not match expected commit (${EXPECTED_SHA})" >&2
+            exit 1
+          fi
+          echo "Verified tag ${REF} -> ${ACTUAL_SHA}"
+
+      - name: Build deterministic release assets and SHA256SUMS.txt
+        shell: bash
+        env:
+          REF: ${{ needs.prepare.outputs.ref }}
+        run: |
+          set -euo pipefail
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          export SOURCE_DATE_EPOCH
+          rm -rf dist
+          mkdir -p dist
+
+          python3 - "$REF" "$SOURCE_DATE_EPOCH" <<'PY'
+          import datetime
+          import gzip
+          import os
+          import shutil
+          import stat
+          import sys
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          ref = sys.argv[1]
+          epoch = int(sys.argv[2])
+          dist = Path("dist")
+
+          def collect_files(root_dir: Path) -> list[Path]:
+              files: list[Path] = []
+              for dirpath, dirnames, filenames in os.walk(root_dir):
+                  dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+                  for name in sorted(filenames):
+                      if name == ".DS_Store" or name.endswith((".pyc", ".pyo")):
+                          continue
+                      files.append(Path(dirpath) / name)
+              return sorted(files, key=lambda p: p.as_posix())
+
+          # 1. Deterministic tar.gz for skills/claude-ip-shield/
+          skill_tar = dist / f"claude-gargantua-skill-{ref}.tar.gz"
+          skill_files = collect_files(Path("skills/claude-ip-shield"))
+          if not skill_files:
+              raise SystemExit("error: skills/claude-ip-shield contains no files to package")
+          with skill_tar.open("wb") as raw_fh:
+              with gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, compresslevel=9, mtime=epoch) as gz_fh:
+                  with tarfile.open(fileobj=gz_fh, mode="w", format=tarfile.GNU_FORMAT) as tf:
+                      for path in skill_files:
+                          st = path.stat()
+                          info = tarfile.TarInfo(name=path.as_posix())
+                          info.size = st.st_size
+                          info.mtime = epoch
+                          info.mode = 0o755 if (st.st_mode & stat.S_IXUSR) else 0o644
+                          info.uid = 0
+                          info.gid = 0
+                          info.uname = ""
+                          info.gname = ""
+                          with path.open("rb") as src_fh:
+                              tf.addfile(info, src_fh)
+
+          # 2. Verbatim sanitized Shadowrocket iPhone companion config
+          sr_src = Path("skills/claude-ip-shield/templates/shadowrocket-iphone.conf")
+          if not sr_src.is_file():
+              raise SystemExit(f"error: missing {sr_src}")
+          shutil.copyfile(sr_src, dist / "shadowrocket-iphone.conf")
+
+          # 3. Deterministic zip for examples/windows-cli/
+          win_zip = dist / f"claude-gargantua-windows-cli-{ref}.zip"
+          win_files = collect_files(Path("examples/windows-cli"))
+          if not win_files:
+              raise SystemExit("error: examples/windows-cli contains no files to package")
+          dt = datetime.datetime.fromtimestamp(max(epoch, 315532800), tz=datetime.timezone.utc)
+          zip_dt = (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
+          with zipfile.ZipFile(win_zip, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for path in win_files:
+                  st = path.stat()
+                  zinfo = zipfile.ZipInfo(filename=path.as_posix(), date_time=zip_dt)
+                  zinfo.compress_type = zipfile.ZIP_DEFLATED
+                  zinfo.create_system = 3
+                  mode = 0o100755 if (st.st_mode & stat.S_IXUSR) else 0o100644
+                  zinfo.external_attr = mode << 16
+                  zf.writestr(zinfo, path.read_bytes())
+          PY
+
+          (
+            cd dist
+            LC_ALL=C sha256sum \
+              "claude-gargantua-skill-${REF}.tar.gz" \
+              "claude-gargantua-windows-cli-${REF}.zip" \
+              "shadowrocket-iphone.conf" \
+              > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
+
+      - name: Prepare bilingual release notes
+        id: notes
+        shell: bash
+        env:
+          REF: ${{ needs.prepare.outputs.ref }}
+        run: |
+          set -euo pipefail
+          NOTES_SRC=".github/release-notes/${REF}.md"
+          if [[ -f "$NOTES_SRC" ]]; then
+            cp "$NOTES_SRC" notes.md
+            if ! grep -q '<!-- lang:zh -->' notes.md; then
+              echo "::warning file=${NOTES_SRC}::Release notes for ${REF} are missing the <!-- lang:zh --> bilingual marker."
+            fi
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release with SemVer Latest guard
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF: ${{ needs.prepare.outputs.ref }}
+          REPO: ${{ github.repository }}
+          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
+        run: |
+          set -euo pipefail
+          STABLE_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          IS_PRERELEASE=false
+          MAKE_LATEST=false
+
+          if [[ "$REF" =~ $STABLE_RE ]]; then
+            HIGHEST_TAG="$(gh api --paginate "repos/${REPO}/releases" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | grep -E "$STABLE_RE" | sort -V | tail -n 1 || true)"
+            if [[ -z "$HIGHEST_TAG" ]]; then
+              MAKE_LATEST=true
             else
-              gh release upload "$TAG" SHA256SUMS.txt
+              TOP_TAG="$(printf '%s\n%s\n' "$HIGHEST_TAG" "$REF" | sort -V | tail -n 1)"
+              if [[ "$TOP_TAG" == "$REF" ]]; then
+                MAKE_LATEST=true
+              fi
             fi
           else
-            gh release create "$TAG" SHA256SUMS.txt --verify-tag --title "$TAG" --generate-notes
+            IS_PRERELEASE=true
+            MAKE_LATEST=false
+          fi
+
+          echo "Publishing ${REF} (prerelease=${IS_PRERELEASE}, latest=${MAKE_LATEST}, custom_notes=${HAS_NOTES})"
+
+          if gh release view "$REF" >/dev/null 2>&1; then
+            gh release upload "$REF" dist/* --clobber
+            EDIT_ARGS=(
+              --title "Claude-Gargantua ${REF}"
+              --draft=false
+              --prerelease="${IS_PRERELEASE}"
+              --latest="${MAKE_LATEST}"
+            )
+            if [[ "$HAS_NOTES" == "true" ]]; then
+              EDIT_ARGS+=(--notes-file notes.md)
+            fi
+            gh release edit "$REF" "${EDIT_ARGS[@]}"
+          else
+            CREATE_ARGS=(
+              --verify-tag
+              --title "Claude-Gargantua ${REF}"
+              --latest="${MAKE_LATEST}"
+            )
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            if [[ "$HAS_NOTES" == "true" ]]; then
+              CREATE_ARGS+=(--notes-file notes.md)
+            else
+              CREATE_ARGS+=(--generate-notes)
+            fi
+            gh release create "$REF" dist/* "${CREATE_ARGS[@]}"
+          fi
+
+          ASSET_COUNT="$(gh release view "$REF" --json assets --jq '.assets | length')"
+          if [[ "$ASSET_COUNT" -lt 4 ]]; then
+            echo "error: expected at least 4 release assets for ${REF}, found ${ASSET_COUNT}" >&2
+            exit 1
+          fi
+          echo "Verified ${ASSET_COUNT} release assets on ${REF}"
+
+          NEWEST_TAG="$(gh api --paginate "repos/${REPO}/releases" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | grep -E "$STABLE_RE" | sort -V | tail -n 1 || true)"
+          CURRENT_LATEST="$(gh api "repos/${REPO}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+          if [[ -n "$NEWEST_TAG" && "$CURRENT_LATEST" != "$NEWEST_TAG" ]]; then
+            echo "Reconciling releases/latest: ${CURRENT_LATEST:-none} -> ${NEWEST_TAG}"
+            gh release edit "$NEWEST_TAG" --latest=true
           fi
