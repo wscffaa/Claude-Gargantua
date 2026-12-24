@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/hero-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/hero-light.svg" />
-    <img alt="Claude-Gargantua — macOS Only No-VM 4-Layer Fail-Closed IP Shield" src=".github/assets/hero-dark.svg" width="780" />
+    <img alt="Claude-Gargantua: macOS Primary, iOS Companion, and Windows CLI Fail-Closed IP Shield" src=".github/assets/hero-dark.svg" width="780" />
   </picture>
 
   <p>
@@ -14,13 +14,14 @@
   <p>
     <a href="https://github.com/wscffaa/Claude-Gargantua/actions/workflows/test-skill.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/wscffaa/Claude-Gargantua/test-skill.yml?style=flat-square&label=CI" /></a>
     <a href="https://github.com/wscffaa/Claude-Gargantua/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wscffaa/Claude-Gargantua?style=flat-square&color=F59E0B&label=release" /></a>
-    <img alt="Platform: macOS Only · No-VM" src="https://img.shields.io/badge/platform-macOS%20Only%20%C2%B7%20No--VM-111827?style=flat-square&logo=apple&logoColor=white" />
+    <img alt="Platform: macOS Primary · iOS / Win CLI" src="https://img.shields.io/badge/platform-macOS%20Primary%20%C2%B7%20iOS%20%2F%20Win%20CLI-111827?style=flat-square&logo=apple&logoColor=white" />
     <img alt="Stack: Clash Party + LuLu v4.6+" src="https://img.shields.io/badge/stack-Clash%20Party%20%2B%20LuLu%20v4.6%2B-D97706?style=flat-square" />
     <a href="https://github.com/wscffaa/Claude-Gargantua/discussions"><img alt="Discussions" src="https://img.shields.io/github/discussions/wscffaa/Claude-Gargantua?style=flat-square&color=6366F1&label=discussions" /></a>
     <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-38BDF8?style=flat-square" /></a>
   </p>
 
   <p>
+    <a href="#platform-support-matrix">Platforms</a> ·
     <a href="#quick-start">Quick Start</a> ·
     <a href="#feature-showcase">Showcase</a> ·
     <a href="#four-layer-fail-closed-contract">Architecture</a> ·
@@ -37,7 +38,17 @@ English | [中文](README.zh.md)
 
 > [!IMPORTANT]
 >
-> **macOS Only · No-VM · Clash Party ONLY · Fail-Closed (`REJECT`, never `DIRECT`).** Keeps native macOS **Claude Desktop**, **Claude Duet (`Aibo`)**, and **Claude Code CLI** pinned to **Clash Party** (`127.0.0.1:17896` + fail-closed PAC on `127.0.0.1:10000`) and **LuLu Firewall (v4.6.0+ passive mode)** directly on your host, without running a VM or migrating your dev environment. Review [SAFETY.md](SAFETY.md) before changing any host setting.
+> **macOS Primary (No-VM · Clash Party + LuLu v4.6+) · iPhone Companion · Windows CLI Experimental.** One dropped proxy node or accidental switch to Direct mode is enough to leak your home IP to Anthropic. VM workbenches isolate traffic, but they eat RAM and force you to rebuild your local dev environment. Hand-tuning proxy overrides, PAC files, and firewall rules is tedious, so you load this skill once into your AI agent to audit your host read-only and lock down Claude step by step with `REJECT`-only fail-closed rules. Review [SAFETY.md](SAFETY.md) before changing any host setting.
+
+## Platform Support Matrix
+
+| Platform | Support Tier | Stack & Entry | Covered Clients | Security Boundary |
+|---|---|---|---|---|
+| **macOS** | **Primary (Supported)** | Clash Party `127.0.0.1:17896 -> REJECT` + PAC `:10000` + LuLu v4.6+ passive mode + `audit_claude_ip.sh` | Desktop, Duet (`Aibo`), Code CLI | Full 4-layer fail-closed (per-app `*:* -> Block` kernel rule) |
+| **iPhone (iOS)** | **Companion (Rule-Level)** | Shadowrocket config template (`shadowrocket-iphone.conf`) + setup guide (`iphone-shadowrocket.md`) | Claude iOS, Claude Duet iOS | Rule-level fail-closed (`ipv6=false`, `block-quic=all-proxy`, `fallback->REJECT`); no LuLu-equivalent per-app kill switch on iOS |
+| **Windows CLI** | **Community Experimental (Opt-In)** | `examples/windows-cli/` (contributed by [@GHOSTAWOPS](https://github.com/GHOSTAWOPS), sing-box AnyTLS `127.0.0.1:17896` + transactional WFP filter) | Native `claude.exe` only | Source-only opt-in; excludes browsers, MCP, and WSL; verified by contributor on Windows, not tested on maintainer hardware |
+
+Quick links: [iPhone Shadowrocket setup guide](skills/claude-ip-shield/references/iphone-shadowrocket.md) and [config template](skills/claude-ip-shield/templates/shadowrocket-iphone.conf) · [Windows CLI opt-in example](examples/windows-cli/README.md) (contributed by [@GHOSTAWOPS](https://github.com/GHOSTAWOPS)).
 
 ## Quick Start
 
@@ -172,8 +183,8 @@ Pass `--json` for compact machine-readable output (`schemaVersion: 1`, strictly 
 
 | Tool | Scope & Isolation Route | Primary Role | Works Together? |
 |---|---|---|---|
-| `Claude-Gargantua` (this repo) | macOS Only · **No-VM Native Host** (Desktop + Duet + CLI) | Agent Skill and Claude Code plugin for 4-layer fail-closed hardening, 30s read-only audit, and per-layer rollback directly on macOS without a VM | Core native macOS shield |
-| [Lee-xeo/Claude-Cage](https://github.com/Lee-xeo/Claude-Cage) | Cross-platform (macOS/Linux/Windows) · **Lightweight Debian 13 VM** | VM-isolated sandbox and multi-account workbench for running Claude Code inside a guest OS | Complementary: pick Claude-Cage for cross-OS VM sandboxing or multi-account VMs; pick Claude-Gargantua for native macOS Desktop/Duet/CLI without VM overhead |
+| `Claude-Gargantua` (this repo) | macOS Primary (**No-VM Native Host**: Desktop + Duet + CLI) · iOS rule-level companion · opt-in Windows CLI example | Agent Skill and Claude Code plugin for 4-layer fail-closed macOS hardening, 30s read-only audit, and per-layer rollback without a VM | Core native macOS shield |
+| [Lee-xeo/Claude-Cage](https://github.com/Lee-xeo/Claude-Cage) | Cross-platform (macOS/Linux/Windows) · **Lightweight Debian 13 VM** | VM-isolated sandbox and multi-account workbench for running Claude Code inside a guest OS | Complementary: pick Claude-Cage for cross-OS VM sandboxing or multi-account VMs; pick Claude-Gargantua for native macOS Desktop/Duet/CLI without VM overhead (plus the iPhone Shadowrocket companion and opt-in Windows CLI example) |
 | [Ajax-1/claude-leak-check](https://github.com/Ajax-1/claude-leak-check) | macOS + basic Windows | Read-only local diagnostic and HTML report (27 related domains & IP checks, WebRTC, LuLu check) | Yes: pair it for diagnostics after hardening |
 | [cso1z/claude-ip-guard](https://github.com/cso1z/claude-ip-guard) | Claude Code CLI hook | Session-start and pre-prompt IP geolocation checks inside Claude Code CLI only | Optional: does not enforce Clash Party or OS firewall rules |
 

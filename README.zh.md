@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/hero-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/hero-light.svg" />
-    <img alt="Claude-Gargantua — macOS Only No-VM 4-Layer Fail-Closed IP Shield" src=".github/assets/hero-dark.svg" width="780" />
+    <img alt="Claude-Gargantua：macOS 主力、iOS 伴生与 Windows CLI Fail-Closed IP 防护" src=".github/assets/hero-dark.svg" width="780" />
   </picture>
 
   <p>
@@ -14,13 +14,14 @@
   <p>
     <a href="https://github.com/wscffaa/Claude-Gargantua/actions/workflows/test-skill.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/wscffaa/Claude-Gargantua/test-skill.yml?style=flat-square&label=CI" /></a>
     <a href="https://github.com/wscffaa/Claude-Gargantua/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wscffaa/Claude-Gargantua?style=flat-square&color=F59E0B&label=release" /></a>
-    <img alt="Platform: macOS Only · No-VM" src="https://img.shields.io/badge/platform-macOS%20Only%20%C2%B7%20No--VM-111827?style=flat-square&logo=apple&logoColor=white" />
+    <img alt="Platform: macOS Primary · iOS / Win CLI" src="https://img.shields.io/badge/platform-macOS%20Primary%20%C2%B7%20iOS%20%2F%20Win%20CLI-111827?style=flat-square&logo=apple&logoColor=white" />
     <img alt="Stack: Clash Party + LuLu v4.6+" src="https://img.shields.io/badge/stack-Clash%20Party%20%2B%20LuLu%20v4.6%2B-D97706?style=flat-square" />
     <a href="https://github.com/wscffaa/Claude-Gargantua/discussions"><img alt="Discussions" src="https://img.shields.io/github/discussions/wscffaa/Claude-Gargantua?style=flat-square&color=6366F1&label=discussions" /></a>
     <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-38BDF8?style=flat-square" /></a>
   </p>
 
   <p>
+    <a href="#多平台支持矩阵">支持平台</a> ·
     <a href="#快速开始">快速开始</a> ·
     <a href="#核心特性一览">特性一览</a> ·
     <a href="#四层-fail-closed-防护契约">四层架构</a> ·
@@ -37,7 +38,17 @@
 
 > [!IMPORTANT]
 >
-> **仅支持 macOS（macOS Only）· 免虚拟机（No-VM）· 仅限 Clash Party · Fail-Closed（`REJECT` 兜底，绝不 `DIRECT`）。** 直接在 macOS 宿主机上，用 **Clash Party**（`127.0.0.1:17896` + 本地 fail-closed PAC `127.0.0.1:10000`）和 **LuLu 防火墙（v4.6.0+ 被动模式）** 锁定 **Claude Desktop**、**Claude Duet（`Aibo`）** 与 **Claude Code CLI**，不需要开虚拟机，也不用迁移本机开发环境。修改任何宿主配置前请先阅读 [SAFETY.zh.md](SAFETY.zh.md)。
+> **macOS 主力（免虚拟机 · Clash Party + LuLu v4.6+）· iPhone 伴生 · Windows CLI 社区实验。** 代理节点掉线或手滑切到直连，一次就可能把家庭宽带 IP 漏给 Anthropic。开虚拟机隔离很吃内存，还得把本机开发环境重配一遍。手动折腾分流规则、PAC 和防火墙又费时易错，把本 Skill 交给 AI Agent 加载一次，就能先做只读审计，再逐层用 `REJECT` 兜底把出口锁死。修改任何宿主配置前请先阅读 [SAFETY.zh.md](SAFETY.zh.md)。
+
+## 多平台支持矩阵
+
+| 平台 | 支持级别 | 技术栈与入口 | 覆盖客户端 | 安全边界 |
+|---|---|---|---|---|
+| **macOS** | **主力方案（官方维护）** | Clash Party `127.0.0.1:17896 -> REJECT` + PAC `:10000` + LuLu v4.6+ 被动模式 + `audit_claude_ip.sh` | Desktop、Duet（`Aibo`）、Code CLI | 完整四层 fail-closed（按应用 `*:* -> Block` 内核级规则） |
+| **iPhone (iOS)** | **伴生方案（规则层）** | Shadowrocket 配置模板（`shadowrocket-iphone.conf`）+ 配置指南（`iphone-shadowrocket.md`） | Claude iOS、Claude Duet iOS | 规则层 fail-closed（`ipv6=false`、`block-quic=all-proxy`、`fallback->REJECT`）；iOS 无 LuLu 同级按应用断网开关 |
+| **Windows CLI** | **社区实验（按需选用）** | `examples/windows-cli/`（由 [@GHOSTAWOPS](https://github.com/GHOSTAWOPS) 贡献，sing-box AnyTLS `127.0.0.1:17896` + 事务式 WFP 过滤器） | 仅原生 `claude.exe` | 仅提供源码按需选用；不含浏览器、MCP 与 WSL；由贡献者在 Windows 上实测，维护者未在实机验证 |
+
+快速入口：[iPhone Shadowrocket 配置指南](skills/claude-ip-shield/references/iphone-shadowrocket.md) 与 [配置模板](skills/claude-ip-shield/templates/shadowrocket-iphone.conf) · [Windows CLI 社区实验示例](examples/windows-cli/README.md)（由 [@GHOSTAWOPS](https://github.com/GHOSTAWOPS) 贡献）。
 
 ## 快速开始
 
@@ -172,8 +183,8 @@ Overall: UNVERIFIED (pass=4 warn=0 unverified=1 fail=0 skip=5)
 
 | 工具 | 适用范围与隔离路线 | 核心定位 | 能否搭配使用？ |
 |---|---|---|---|
-| `Claude-Gargantua`（本仓库） | 仅 macOS · **免虚拟机宿主机原生路线（No-VM）**（Desktop + Duet + CLI） | Agent Skill 与 Claude Code 插件：直接在 macOS 上做四层 fail-closed 加固、30 秒只读审计与逐层回滚，不开虚拟机也不迁环境 | 核心原生 macOS 护盾 |
-| [Lee-xeo/Claude-Cage](https://github.com/Lee-xeo/Claude-Cage) | 跨平台（macOS/Linux/Windows）· **轻量 Debian 13 虚拟机** | 在轻量虚拟机内运行 Claude Code 的隔离沙箱与多账号工作台 | 互补路线：需要跨平台 VM 隔离或多账号虚拟机环境可选 Claude-Cage；希望在 macOS 宿主机不开虚拟机直接运行 Desktop/Duet/CLI 可选 Claude-Gargantua |
+| `Claude-Gargantua`（本仓库） | macOS 主力（**免虚拟机宿主机原生**：Desktop + Duet + CLI）· iOS 规则层伴生 · Windows CLI 社区实验示例 | Agent Skill 与 Claude Code 插件：直接在 macOS 上做四层 fail-closed 加固、30 秒只读审计与逐层回滚，不开虚拟机也不迁环境 | 核心原生 macOS 护盾 |
+| [Lee-xeo/Claude-Cage](https://github.com/Lee-xeo/Claude-Cage) | 跨平台（macOS/Linux/Windows）· **轻量 Debian 13 虚拟机** | 在轻量虚拟机内运行 Claude Code 的隔离沙箱与多账号工作台 | 互补路线：需要跨平台 VM 隔离或多账号虚拟机环境可选 Claude-Cage；希望在 macOS 宿主机不开虚拟机直接运行 Desktop/Duet/CLI 可选 Claude-Gargantua（同时附带 iPhone Shadowrocket 伴生模板与 Windows CLI 社区实验示例） |
 | [Ajax-1/claude-leak-check](https://github.com/Ajax-1/claude-leak-check) | macOS + 基础 Windows | 本地只读体检仪与离线 HTML 报告（27 项关联域名与 IP 检查、WebRTC、LuLu 核验） | 建议搭配：加固后用来复检出口 |
 | [cso1z/claude-ip-guard](https://github.com/cso1z/claude-ip-guard) | Claude Code CLI Hook | 仅在 Claude Code CLI 会话启动与提示词提交时查 IP | 可选叠加：不管理 Clash Party 或系统防火墙规则 |
 
