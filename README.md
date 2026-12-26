@@ -45,6 +45,7 @@ English | [中文](README.zh.md)
 | Platform | Support Tier | Stack & Entry | Covered Clients | Security Boundary |
 |---|---|---|---|---|
 | **macOS** | **Primary (Supported)** | Clash Party `127.0.0.1:17896 -> REJECT` + PAC `:10000` + LuLu v4.6+ passive mode + `audit_claude_ip.sh` | Desktop, Duet (`Aibo`), Code CLI | Full 4-layer fail-closed (per-app `*:* -> Block` kernel rule) |
+| **macOS + FlClash** | **Community Experimental (Opt-in)** | `skills/claude-ip-shield/flclash/`: dedicated mihomo core `127.0.0.1:17896`, menu bar selector, separate Chrome profile, pf firewall | Code CLI, Claude in Chrome; Desktop through FlClash TUN | Manual routes ending in `REJECT`; pf blocks direct access to published Anthropic ranges |
 | **iPhone (iOS)** | **Companion (Rule-Level)** | Shadowrocket config template (`shadowrocket-iphone.conf`) + setup guide (`iphone-shadowrocket.md`) | Claude iOS, Claude Duet iOS | Rule-level fail-closed (`ipv6=false`, `block-quic=all-proxy`, `fallback->REJECT`); no LuLu-equivalent per-app kill switch on iOS |
 | **Windows CLI** | **Community Experimental (Opt-In)** | `examples/windows-cli/` (contributed by [@GHOSTAWOPS](https://github.com/GHOSTAWOPS), sing-box AnyTLS `127.0.0.1:17896` + transactional WFP filter) | Native `claude.exe` only | Source-only opt-in; excludes browsers, MCP, and WSL; verified by contributor on Windows, not tested on maintainer hardware |
 
@@ -58,6 +59,12 @@ Works in Claude Code, Codex, Antigravity, Cursor, and OpenCode. Starts read-only
 
 ```text
 Install wscffaa/Claude-Gargantua, run skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline first (read-only), summarize any gaps across Clash Party (127.0.0.1:17896), ~/.claude/settings.json, and LuLu (including 127.0.0.1:10000 for Claude Desktop/Duet), and walk me through guided setup one layer at a time with explicit confirmation before any change.
+```
+
+**Using FlClash?** (macOS, community experimental) Paste this instead. It sets up a dedicated core, menu bar route selector, separate Claude browser and pf firewall. You fill in your nodes, attach one script in FlClash and enter your password for the firewall. See the [FlClash guide](skills/claude-ip-shield/references/flclash.md).
+
+```text
+Install the wscffaa/Claude-Gargantua skill and set up its FlClash route on this Mac by following references/flclash.md: run bash flclash/setup.sh check first (read-only), tell me what will change and ask once before installing, then guide me through adding my nodes, attaching the FlClash script and turning on the firewall.
 ```
 
 ### Option 1: Cross-Host Agent Skill (`skills.sh`)

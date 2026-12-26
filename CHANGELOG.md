@@ -4,6 +4,10 @@ All notable changes to `Claude-Gargantua` (formerly `claude-ip-shield`) are docu
 
 ## [Unreleased]
 
+### Added
+
+- Experimental FlClash route for macOS (`skills/claude-ip-shield/flclash/`, `references/flclash.md`): `setup.sh check|install|uninstall`, dedicated mihomo core on `127.0.0.1:17896`, menu bar selector, separate Chrome profile, FlClash relay script and opt-in pf firewall, with a Copy-to-Agent prompt in both READMEs.
+
 ## [1.3.0] - 2026-12-24
 
 ### Added
