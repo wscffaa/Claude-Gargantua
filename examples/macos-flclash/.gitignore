@@ -1,0 +1,4 @@
+egress.yaml
+cache.db
+*.sock
+*.log
