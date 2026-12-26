@@ -1,6 +1,6 @@
 ---
 name: claude-ip-shield
-description: Claude-Gargantua (macOS Only · No-VM): harden and audit four-layer fail-closed IP leak protection for native Claude Desktop, Claude Duet (Aibo), and Claude Code CLI using Clash Party (dedicated port 17896 listener + REJECT fallback + fail-closed local PAC on 127.0.0.1:10000), ~/.claude/settings.json proxy pinning, and LuLu v4.6+ passive firewall rules. Use when setting up, verifying, troubleshooting, or rolling back macOS Claude IP isolation.
+description: Claude-Gargantua (macOS Only · No-VM): harden and audit four-layer fail-closed IP leak protection for native Claude Desktop, Claude Duet (Aibo), and Claude Code CLI using Clash Party (dedicated port 17896 listener + REJECT fallback + fail-closed local PAC on 127.0.0.1:10000), ~/.claude/settings.json proxy pinning, and LuLu v4.6+ passive firewall rules. Includes an experimental FlClash route with a menu bar selector, separate browser and pf firewall. Use when setting up, verifying, troubleshooting, or rolling back macOS Claude IP isolation.
 ---
 
 # Claude-Gargantua (macOS Only · No-VM)
@@ -34,6 +34,10 @@ Verification tools:
 
 > **Why not Proxifier?** Proxifier conflicts with Clash Party TUN mode, introduces redundant packet interception, and requires a paid license. LuLu v4.6.0+ passive mode is free, open-source, and enforces per-process fail-closed socket rules cleanly alongside Clash Party TUN mode.
 
+## Choose the Route
+
+If the user runs **FlClash** or asks for it, follow [references/flclash.md](references/flclash.md) instead of the Clash Party stages below. `flclash/setup.sh` sets up the dedicated core, menu bar selector, separate browser and CLI pinning; the FlClash override script and the pf firewall are guided steps. The guardrails above still apply. Do not install both routes: they use the same port.
+
 ## Workflow Overview
 
 Execute these five stages in order:
@@ -51,6 +55,7 @@ Execute these five stages in order:
 ## Bundled References & Templates
 
 - Four-layer setup, `codesign` verification, LuLu precedence, and FAQ: [references/architecture-and-layers.md](references/architecture-and-layers.md)
+- FlClash route (experimental): [references/flclash.md](references/flclash.md) and `flclash/`
 - iPhone Shadowrocket companion guide (Claude iOS & Claude Duet iOS, rule-level fail-closed boundary): [references/iphone-shadowrocket.md](references/iphone-shadowrocket.md)
 - Live verification checklist, exit codes, and `claude-leak-check` false positives: [references/verification-and-false-positives.md](references/verification-and-false-positives.md)
 - Backup, rollback, and troubleshooting: [references/rollback-and-troubleshooting.md](references/rollback-and-troubleshooting.md)

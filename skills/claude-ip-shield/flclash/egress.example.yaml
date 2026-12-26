@@ -1,0 +1,48 @@
+# Dedicated Claude egress core. Copy to a private directory outside the checkout,
+# replace every <YOUR_...> placeholder and keep the copy readable only by you.
+mode: rule
+log-level: warning
+ipv6: false
+allow-lan: false
+# Bind to the physical interface so this core does not loop through FlClash TUN.
+interface-name: en0
+tun:
+  enable: false
+dns:
+  enable: true
+  ipv6: false
+  # FlClash hijacks port 53 and returns fake IPs, so resolve node names over DoH on en0.
+  nameserver:
+    - https://1.1.1.1/dns-query#en0
+    - https://8.8.8.8/dns-query#en0
+# Local control only. No TCP management port.
+external-controller-unix: control.sock
+profile:
+  store-selected: true
+proxies:
+  # Any mihomo outbound type works. Use dialer-proxy to chain through a transit node.
+  - name: residential-a
+    type: socks5
+    server: "<YOUR_NODE_A_SERVER>"
+    port: 1080
+    udp: false
+  - name: residential-b
+    type: socks5
+    server: "<YOUR_NODE_B_SERVER>"
+    port: 1080
+    udp: false
+proxy-groups:
+  # Manual selection only. REJECT is first so a lost selection fails closed.
+  - name: claude-egress
+    type: select
+    empty-fallback: REJECT
+    proxies: [REJECT, residential-a, residential-b]
+listeners:
+  - name: claude-only
+    type: mixed
+    listen: 127.0.0.1
+    port: 17896
+    udp: false
+    proxy: claude-egress
+rules:
+  - MATCH,REJECT

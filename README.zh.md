@@ -45,6 +45,7 @@
 | 平台 | 支持级别 | 技术栈与入口 | 覆盖客户端 | 安全边界 |
 |---|---|---|---|---|
 | **macOS** | **主力方案（官方维护）** | Clash Party `127.0.0.1:17896 -> REJECT` + PAC `:10000` + LuLu v4.6+ 被动模式 + `audit_claude_ip.sh` | Desktop、Duet（`Aibo`）、Code CLI | 完整四层 fail-closed（按应用 `*:* -> Block` 内核级规则） |
+| **macOS + FlClash** | **社区实验（按需选用）** | `skills/claude-ip-shield/flclash/`：专用 mihomo 核心 `127.0.0.1:17896`、菜单栏选线器、独立 Chrome 配置、pf 防火墙 | Code CLI、Chrome 里的 Claude；Desktop 经 FlClash TUN | 手动选线并以 `REJECT` 兜底；pf 阻断对 Anthropic 公开地址段的直连 |
 | **iPhone (iOS)** | **伴生方案（规则层）** | Shadowrocket 配置模板（`shadowrocket-iphone.conf`）+ 配置指南（`iphone-shadowrocket.md`） | Claude iOS、Claude Duet iOS | 规则层 fail-closed（`ipv6=false`、`block-quic=all-proxy`、`fallback->REJECT`）；iOS 无 LuLu 同级按应用断网开关 |
 | **Windows CLI** | **社区实验（按需选用）** | `examples/windows-cli/`（由 [@GHOSTAWOPS](https://github.com/GHOSTAWOPS) 贡献，sing-box AnyTLS `127.0.0.1:17896` + 事务式 WFP 过滤器） | 仅原生 `claude.exe` | 仅提供源码按需选用；不含浏览器、MCP 与 WSL；由贡献者在 Windows 上实测，维护者未在实机验证 |
 
@@ -58,6 +59,12 @@
 
 ```text
 Install wscffaa/Claude-Gargantua, run skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline first (read-only), summarize any gaps across Clash Party (127.0.0.1:17896), ~/.claude/settings.json, and LuLu (including 127.0.0.1:10000 for Claude Desktop/Duet), and walk me through guided setup one layer at a time with explicit confirmation before any change.
+```
+
+**用的是 FlClash？**（macOS，社区实验）改为复制下面这句。它会配好专用核心、菜单栏选线器、Claude 专用浏览器和 pf 防漏防火墙。你只需填写节点、在 FlClash 里挂一个脚本，并为防火墙输入一次密码。详见 [FlClash 指南](skills/claude-ip-shield/references/flclash.md)。
+
+```text
+Install the wscffaa/Claude-Gargantua skill and set up its FlClash route on this Mac by following references/flclash.md: run bash flclash/setup.sh check first (read-only), tell me what will change and ask once before installing, then guide me through adding my nodes, attaching the FlClash script and turning on the firewall.
 ```
 
 ### 方式一：跨宿主 Agent Skill（`skills.sh`）
