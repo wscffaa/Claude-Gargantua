@@ -18,6 +18,7 @@ LULU_RULES_EXPLICIT=0
 FLCLASH_CORE_PLIST_PATH="${AUDIT_FLCLASH_CORE_PLIST:-${HOME}/Library/LaunchAgents/local.claude-egress.core.plist}"
 CLAUDE_LOG_PATH="${HOME}/Library/Logs/Claude/main.log"
 CLAUDE_VERSIONS_DIR="${AUDIT_CLAUDE_VERSIONS_DIR:-${HOME}/.local/share/claude/versions}"
+HOSTS_FILE="${AUDIT_HOSTS_FILE:-/etc/hosts}"
 
 APPS_DIR="${AUDIT_APPS_DIR:-/Applications}"
 NETSTAT_CMD="${AUDIT_NETSTAT_CMD:-netstat}"
@@ -49,6 +50,7 @@ Options:
   --claude-log <path>    Path to Claude Desktop main.log (default: ~/Library/Logs/Claude/main.log)
   --claude-versions-dir <path>
                          Path to Claude Code versions directory (default: ~/.local/share/claude/versions)
+  --hosts-file <path>    Path to hosts file to audit (default: /etc/hosts; env AUDIT_HOSTS_FILE)
 
 Examples:
   ./audit_claude_ip.sh
@@ -146,6 +148,11 @@ while [[ $# -gt 0 ]]; do
       CLAUDE_VERSIONS_DIR="$2"
       shift 2
       ;;
+    --hosts-file)
+      [[ $# -ge 2 ]] || die_usage "--hosts-file requires a value"
+      HOSTS_FILE="$2"
+      shift 2
+      ;;
     *)
       die_usage "unknown option: $1"
       ;;
@@ -217,6 +224,7 @@ export AUDIT_LULU_RULES_PATH="$LULU_RULES_PATH"
 export AUDIT_LULU_RULES_EXPLICIT="$LULU_RULES_EXPLICIT"
 export AUDIT_CLAUDE_LOG_PATH="$CLAUDE_LOG_PATH"
 export AUDIT_CLAUDE_VERSIONS_DIR_RESOLVED="$CLAUDE_VERSIONS_DIR"
+export AUDIT_HOSTS_FILE_RESOLVED="$HOSTS_FILE"
 export AUDIT_APPS_DIR_RESOLVED="$APPS_DIR"
 export AUDIT_NETSTAT_CMD_RESOLVED="$NETSTAT_CMD"
 export AUDIT_NETSTAT_SHELL_STATUS="$NETSTAT_SHELL_STATUS"
@@ -226,14 +234,18 @@ export AUDIT_CURL_CMD_RESOLVED="$CURL_CMD"
 export AUDIT_SCUTIL_CMD_RESOLVED="$SCUTIL_CMD"
 
 python3 - <<'PY'
+import ipaddress
 import json
 import os
 import plistlib
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
+import unicodedata
+import urllib.parse
 
 CLIENT_MODE = os.environ["AUDIT_CLIENT_MODE"]
 FLCLASH_CORE_PLIST_PATH = os.environ["AUDIT_FLCLASH_CORE_PLIST_PATH"]
@@ -251,6 +263,7 @@ LULU_RULES_PATH = os.environ["AUDIT_LULU_RULES_PATH"]
 LULU_RULES_EXPLICIT = os.environ["AUDIT_LULU_RULES_EXPLICIT"] == "1"
 CLAUDE_LOG_PATH = os.environ["AUDIT_CLAUDE_LOG_PATH"]
 CLAUDE_VERSIONS_DIR = os.environ["AUDIT_CLAUDE_VERSIONS_DIR_RESOLVED"]
+HOSTS_FILE = os.environ["AUDIT_HOSTS_FILE_RESOLVED"]
 APPS_DIR = os.environ["AUDIT_APPS_DIR_RESOLVED"]
 NETSTAT_CMD = os.environ["AUDIT_NETSTAT_CMD_RESOLVED"]
 NETSTAT_SHELL_STATUS = os.environ.get("AUDIT_NETSTAT_SHELL_STATUS", "not_run")
@@ -280,6 +293,36 @@ RECOMMENDED_VERIFICATION_TELEMETRY_DOMAINS = (
     "intercom.io",
     "intercom.com",
 )
+CORE_HOSTS_DOMAINS = (
+    "claude.ai",
+    "claude.com",
+    "anthropic.com",
+)
+RELATED_HOSTS_DOMAINS = (
+    "claudeusercontent.com",
+    "claudemcpclient.com",
+    "claudemcpcontent.com",
+    "siftscience.com",
+    "net.coffee",
+    "hcaptcha.com",
+    "accounts.google.com",
+    "waa-pa.clients6.google.com",
+    "fcmtoken.googleapis.com",
+    "firebaseinstallations.googleapis.com",
+    "firebaselogging.googleapis.com",
+    "iid.googleapis.com",
+    "device-provisioning.googleapis.com",
+    "crashlyticsreports-pa.googleapis.com",
+    "mcp.stripe.com",
+    "challenges.cloudflare.com",
+    "arkoselabs.com",
+    "datadoghq.com",
+    "statsig.com",
+    "statsigapi.net",
+    "growthbook.io",
+    "intercom.io",
+    "intercom.com",
+)
 TELEMETRY_ENV_KEYS = (
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
     "DISABLE_TELEMETRY",
@@ -290,6 +333,34 @@ TELEMETRY_ENV_KEYS = (
     "CLAUDE_CODE_WITHHOLD_PRODUCT_EVENTS",
     "DISABLE_FEEDBACK_COMMAND",
 )
+NON_EMPTY_DISABLE_ENV_KEYS = (
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "DISABLE_TELEMETRY",
+    "DISABLE_ERROR_REPORTING",
+)
+STANDARD_BOOLEAN_ENV_KEYS = (
+    "DO_NOT_TRACK",
+    "DISABLE_AUTOUPDATER",
+    "DISABLE_GROWTHBOOK",
+    "DISABLE_FEEDBACK_COMMAND",
+)
+BOOLEAN_TRUE_VALUES = ("1", "true", "yes", "on")
+BOOLEAN_FALSE_VALUES = ("0", "false", "no", "off")
+MAX_HOSTS_BYTES = 16 * 1024 * 1024
+REMOTE_CONTROL_NOTE = (
+    "claude remote-control is unavailable with CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "
+    "CLAUDE_CODE_DISABLE_FEATURE_FLAGS, DISABLE_GROWTHBOOK, or non-Anthropic ANTHROPIC_BASE_URL"
+)
+BASE_URL_PRECEDENCE_NOTE = (
+    "settings env overrides shell exports for CLI sessions; Claude Desktop launch environment takes precedence"
+)
+BASE_URL_CATEGORY_LABELS = {
+    "official": "official",
+    "third_party": "third-party",
+    "loopback": "loopback",
+    "invalid": "invalid",
+    "unset": "unset",
+}
 SAFE_VERSION_NAME_RE = re.compile(r"^[0-9A-Za-z._-]{1,64}$")
 CATCH_ALL_BYPASS_TOKENS = {"*", ".*", "com", ".com", "ai", ".ai"}
 ANTHROPIC_TEAM_ID = "Q6L2SF6YDW"
@@ -678,6 +749,188 @@ def objc_bool_truthy(val):
 
 def strict_int(val):
     return val if isinstance(val, int) and not isinstance(val, bool) else None
+
+
+def normalize_hosts_token(token):
+    normalized = token.strip().lower()
+    if normalized.endswith("."):
+        normalized = normalized[:-1]
+    return normalized
+
+
+def hosts_domain_matches(hostname, domain):
+    return hostname == domain or hostname.endswith("." + domain)
+
+
+def classify_hosts_entry(hostname):
+    for domain in CORE_HOSTS_DOMAINS:
+        if hosts_domain_matches(hostname, domain):
+            return "core"
+    for domain in RELATED_HOSTS_DOMAINS:
+        if hosts_domain_matches(hostname, domain):
+            return "related"
+    return None
+
+
+def is_valid_hosts_address(token):
+    """Accept IPv4 or IPv6, allowing a non-empty %scope suffix only on IPv6."""
+    if "%" in token:
+        if token.count("%") != 1:
+            return False
+        address, scope = token.split("%", 1)
+        if not scope:
+            return False
+        try:
+            return isinstance(ipaddress.ip_address(address), ipaddress.IPv6Address)
+        except ValueError:
+            return False
+    try:
+        ipaddress.ip_address(token)
+        return True
+    except ValueError:
+        return False
+
+
+def parse_hosts_entries(content):
+    entries = []
+    for line_number, raw_line in enumerate(content.splitlines(), 1):
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        if not is_valid_hosts_address(parts[0]):
+            continue
+        for alias in parts[1:]:
+            hostname = normalize_hosts_token(alias)
+            if hostname:
+                entries.append((line_number, hostname))
+    return entries
+
+
+def check_hosts_file():
+    """Read-only /etc/hosts audit: core domain rewrites fail, related rewrites warn, unreadable is unverified."""
+    if not HOSTS_FILE:
+        add_check(
+            "hosts_file",
+            "unverified",
+            "Hosts file path is empty; unable to check for Claude domain rewrites",
+            {"exists": False, "readable": False, "reason": "empty_path"},
+        )
+        return
+
+    try:
+        fd = os.open(HOSTS_FILE, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        add_check(
+            "hosts_file",
+            "unverified",
+            "Hosts file not found; unable to check for Claude domain rewrites",
+            {"exists": False, "readable": False, "reason": "missing"},
+        )
+        return
+    except OSError as exc:
+        add_check(
+            "hosts_file",
+            "unverified",
+            f"Hosts file unreadable ({type(exc).__name__}); unable to check for Claude domain rewrites",
+            {"exists": True, "readable": False, "reason": "unreadable"},
+        )
+        return
+    try:
+        file_stat = os.fstat(fd)
+        if not stat.S_ISREG(file_stat.st_mode):
+            add_check(
+                "hosts_file",
+                "unverified",
+                "Hosts file is not a regular file; unable to check for Claude domain rewrites",
+                {"exists": True, "readable": False, "reason": "not_regular_file"},
+            )
+            return
+        if file_stat.st_size > MAX_HOSTS_BYTES:
+            add_check(
+                "hosts_file",
+                "unverified",
+                "Hosts file exceeds 16 MiB limit; unable to check for Claude domain rewrites",
+                {"exists": True, "readable": False, "reason": "too_large", "sizeLimitBytes": MAX_HOSTS_BYTES},
+            )
+            return
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw_content = fh.read(MAX_HOSTS_BYTES + 1)
+    except OSError as exc:
+        add_check(
+            "hosts_file",
+            "unverified",
+            f"Hosts file unreadable ({type(exc).__name__}); unable to check for Claude domain rewrites",
+            {"exists": True, "readable": False, "reason": "unreadable"},
+        )
+        return
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    if len(raw_content) > MAX_HOSTS_BYTES:
+        add_check(
+            "hosts_file",
+            "unverified",
+            "Hosts file exceeds 16 MiB limit; unable to check for Claude domain rewrites",
+            {"exists": True, "readable": False, "reason": "too_large", "sizeLimitBytes": MAX_HOSTS_BYTES},
+        )
+        return
+    content = raw_content.decode("utf-8-sig", "replace")
+
+    entries = parse_hosts_entries(content)
+    core_matches = set()
+    related_matches = set()
+    for _, hostname in entries:
+        category = classify_hosts_entry(hostname)
+        if category == "core":
+            core_matches.add(hostname)
+        elif category == "related":
+            related_matches.add(hostname)
+
+    core_list = sorted(core_matches)
+    related_list = sorted(related_matches)
+    details = {
+        "exists": True,
+        "readable": True,
+        "entryCount": len(entries),
+        "coreMatches": core_list[:20],
+        "relatedMatches": related_list[:20],
+        "coreMatchCount": len(core_list),
+        "relatedMatchCount": len(related_list),
+    }
+
+    if core_list:
+        preview = ", ".join(core_list[:5])
+        suffix = f" (+{len(core_list) - 5} more)" if len(core_list) > 5 else ""
+        add_check(
+            "hosts_file",
+            "fail",
+            f"Hosts file rewrites core Claude domain(s): {preview}{suffix}; this can change connection targets",
+            details,
+        )
+    elif related_list:
+        preview = ", ".join(related_list[:5])
+        suffix = f" (+{len(related_list) - 5} more)" if len(related_list) > 5 else ""
+        add_check(
+            "hosts_file",
+            "warn",
+            f"Hosts file rewrites related Claude/telemetry domain(s): {preview}{suffix}; verify this is intentional",
+            details,
+        )
+    else:
+        add_check(
+            "hosts_file",
+            "pass",
+            f"Hosts file has no Claude-related domain rewrites ({len(entries)} hostname entry/entries scanned)",
+            details,
+        )
 
 
 def check_lulu_preferences():
@@ -1741,73 +1994,377 @@ def check_claude_desktop_log():
         )
 
 
-def check_telemetry_env():
-    """Check presence of recommended non-secret privacy/telemetry env flags (strictly booleans; never fail)."""
-    remote_control_note = (
-        "claude remote-control requires telemetry enabled (unset DISABLE_TELEMETRY, DO_NOT_TRACK, "
-        "and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC when using remote-control)"
-    )
+def load_settings_env():
+    """Return (status, env_dict) where status is missing|unreadable|missing_env|ok."""
     if not os.path.exists(SETTINGS_PATH):
-        add_check(
-            "telemetry_env",
-            "warn",
-            "Claude settings file not found; unable to check optional privacy/telemetry env flags",
-            {"settingsAvailable": False, "enabledCount": 0, "totalCount": len(TELEMETRY_ENV_KEYS)},
-        )
-        return
-
+        return "missing", None
     try:
         with open(SETTINGS_PATH, "r", encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return "unreadable", None
+    if not isinstance(data, dict):
+        return "missing_env", None
+    env = data.get("env")
+    if not isinstance(env, dict):
+        return "missing_env", None
+    return "ok", env
+
+
+def check_telemetry_env():
+    """Check recommended non-secret privacy/telemetry env flags; emit only key names and booleans (never values)."""
+    settings_status, env = load_settings_env()
+    if settings_status == "missing":
+        add_check(
+            "telemetry_env",
+            "warn",
+            "Claude settings file not found; unable to check optional privacy/telemetry env flags",
+            {
+                "settingsAvailable": False,
+                "enabledCount": 0,
+                "totalCount": len(TELEMETRY_ENV_KEYS),
+                "nonEmptyFalseLikeKeys": [],
+                "booleanFalseLikeKeys": [],
+                "nonStringKeys": [],
+            },
+        )
+        return
+    if settings_status == "unreadable":
         add_check(
             "telemetry_env",
             "warn",
             "Claude settings JSON unreadable; unable to check optional privacy/telemetry env flags",
-            {"settingsAvailable": False, "enabledCount": 0, "totalCount": len(TELEMETRY_ENV_KEYS)},
+            {
+                "settingsAvailable": False,
+                "enabledCount": 0,
+                "totalCount": len(TELEMETRY_ENV_KEYS),
+                "nonEmptyFalseLikeKeys": [],
+                "booleanFalseLikeKeys": [],
+                "nonStringKeys": [],
+            },
         )
         return
-
-    env = data.get("env") if isinstance(data, dict) else None
-    if not isinstance(env, dict):
+    if settings_status == "missing_env":
         add_check(
             "telemetry_env",
             "warn",
             "Claude settings JSON missing 'env' object; optional privacy/telemetry env flags not set",
-            {"settingsAvailable": True, "enabledCount": 0, "totalCount": len(TELEMETRY_ENV_KEYS)},
+            {
+                "settingsAvailable": True,
+                "enabledCount": 0,
+                "totalCount": len(TELEMETRY_ENV_KEYS),
+                "nonEmptyFalseLikeKeys": [],
+                "booleanFalseLikeKeys": [],
+                "nonStringKeys": [],
+            },
         )
         return
 
-    # Strictly check string "1" or "true" (case-insensitive); emit ONLY key names and booleans.
     flags = {}
     missing = []
+    non_empty_false_like = []
+    boolean_false_like = []
+    non_string_keys = []
     for key in TELEMETRY_ENV_KEYS:
+        key_present = key in env
         raw_val = env.get(key)
-        enabled = isinstance(raw_val, str) and raw_val.strip().lower() in ("1", "true")
+        if key_present and not isinstance(raw_val, str):
+            non_string_keys.append(key)
+            normalized = None
+            enabled = False
+        else:
+            normalized = raw_val.strip().lower() if isinstance(raw_val, str) else None
+            if key in NON_EMPTY_DISABLE_ENV_KEYS:
+                # Verified: any non-empty value (including 0/false/no/off) opts out.
+                enabled = isinstance(raw_val, str) and raw_val.strip() != ""
+            elif key in STANDARD_BOOLEAN_ENV_KEYS:
+                # Verified: standard boolean where 0/false/no/off leave the feature enabled.
+                enabled = normalized in BOOLEAN_TRUE_VALUES
+            else:
+                # Undocumented in official docs; keep conservative legacy behavior.
+                enabled = normalized in ("1", "true")
         flags[key] = enabled
         if not enabled:
             missing.append(key)
+        if normalized in BOOLEAN_FALSE_VALUES:
+            if key in NON_EMPTY_DISABLE_ENV_KEYS:
+                non_empty_false_like.append(key)
+            elif key in STANDARD_BOOLEAN_ENV_KEYS:
+                boolean_false_like.append(key)
 
     enabled_count = len(TELEMETRY_ENV_KEYS) - len(missing)
+    warnings = []
+    non_empty_warning_text = {
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "is set to 0, false, no, or off but still turns nonessential traffic off; unset it to allow it again",
+        "DISABLE_TELEMETRY": "is set to 0, false, no, or off but still turns telemetry off; unset it to turn telemetry on",
+        "DISABLE_ERROR_REPORTING": "is set to 0, false, no, or off but still turns error reporting off; unset it to turn it on",
+    }
+    boolean_warning_text = {
+        "DISABLE_AUTOUPDATER": "is set to 0, false, no, or off but leaves auto-updates on; set it to 1 to turn them off",
+        "DO_NOT_TRACK": "is set to 0, false, no, or off but leaves telemetry on; set it to 1 to opt out",
+        "DISABLE_GROWTHBOOK": "is set to 0, false, no, or off but leaves feature-flag fetching on; set it to 1 to turn it off",
+        "DISABLE_FEEDBACK_COMMAND": "is set to 0, false, no, or off but leaves /feedback on; set it to 1 to turn it off",
+    }
+    for key in non_empty_false_like:
+        warnings.append(f"{key} {non_empty_warning_text[key]}")
+    for key in boolean_false_like:
+        warnings.append(f"{key} {boolean_warning_text[key]}")
+    for key in non_string_keys:
+        warnings.append(f"{key} value is not a string; cannot determine whether it takes effect")
     details = {
         "settingsAvailable": True,
         "flags": flags,
         "enabledCount": enabled_count,
         "totalCount": len(TELEMETRY_ENV_KEYS),
-        "remoteControlNote": remote_control_note,
+        "nonEmptyFalseLikeKeys": non_empty_false_like,
+        "booleanFalseLikeKeys": boolean_false_like,
+        "nonStringKeys": non_string_keys,
+        "remoteControlNote": REMOTE_CONTROL_NOTE,
     }
-    if not missing:
+    if not missing and not warnings:
         add_check(
             "telemetry_env",
             "pass",
             f"All {enabled_count}/{len(TELEMETRY_ENV_KEYS)} recommended privacy/telemetry env flags enabled in settings.json",
             details,
         )
-    else:
+    elif not missing:
         add_check(
             "telemetry_env",
             "warn",
-            f"{enabled_count}/{len(TELEMETRY_ENV_KEYS)} recommended privacy/telemetry env flags enabled in settings.json (missing: {', '.join(missing)}; note: claude remote-control requires telemetry ON)",
+            f"All {enabled_count}/{len(TELEMETRY_ENV_KEYS)} recommended privacy/telemetry env flags enabled in settings.json; "
+            f"{'; '.join(warnings)} (no values echoed)",
+            details,
+        )
+    else:
+        warning_suffix = f"; {'; '.join(warnings)}" if warnings else ""
+        add_check(
+            "telemetry_env",
+            "warn",
+            f"{enabled_count}/{len(TELEMETRY_ENV_KEYS)} recommended privacy/telemetry env flags enabled in settings.json "
+            f"(missing: {', '.join(missing)}; note: {REMOTE_CONTROL_NOTE}){warning_suffix}",
+            details,
+        )
+
+
+def classify_anthropic_base_url(raw_value):
+    """Classify ANTHROPIC_BASE_URL without returning its hostname, path, or credentials."""
+    if not isinstance(raw_value, str):
+        return "invalid"
+    if raw_value == "":
+        return "unset"
+    if any(ch == "\\" or unicodedata.category(ch) == "Cc" for ch in raw_value):
+        return "invalid"
+    value = raw_value.strip()
+    if not value:
+        return "invalid"
+    if any(ch.isspace() for ch in value):
+        return "invalid"
+    try:
+        parsed = urllib.parse.urlsplit(value)
+    except ValueError:
+        return "invalid"
+    if parsed.scheme.lower() not in ("http", "https"):
+        return "invalid"
+    try:
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return "invalid"
+    if not hostname:
+        return "invalid"
+    hostport = parsed.netloc.rsplit("@", 1)[-1]
+    if hostport.startswith("["):
+        close_index = hostport.find("]")
+        if close_index < 0:
+            return "invalid"
+        remainder = hostport[close_index + 1:]
+        if not remainder:
+            port_text = None
+        elif remainder.startswith(":"):
+            port_text = remainder[1:]
+        else:
+            return "invalid"
+    else:
+        if hostport.count(":") > 1:
+            return "invalid"
+        if ":" in hostport:
+            _, port_text = hostport.split(":", 1)
+        else:
+            port_text = None
+    if port_text is not None:
+        if not re.fullmatch(r"[0-9]+", port_text):
+            return "invalid"
+        if not 1 <= int(port_text) <= 65535:
+            return "invalid"
+    if port is not None and not 1 <= port <= 65535:
+        return "invalid"
+    if any(ch.isspace() or unicodedata.category(ch) == "Cc" for ch in hostname):
+        return "invalid"
+    host = hostname.lower()
+    if host.endswith("."):
+        host = host[:-1]
+    if not host:
+        return "invalid"
+    if "%" in host:
+        return "invalid"
+    if host == "api.anthropic.com":
+        return "official"
+    if (
+        host == "localhost"
+        or host.endswith(".localhost")
+        or host == "127.0.0.1"
+        or host.startswith("127.")
+        or host == "::1"
+    ):
+        return "loopback"
+    return "third_party"
+
+
+def base_url_category_label(category):
+    return BASE_URL_CATEGORY_LABELS.get(category, category)
+
+
+def check_anthropic_base_url():
+    """Report only the ANTHROPIC_BASE_URL domain category; never echo the full URL or hostname."""
+    settings_status, env = load_settings_env()
+    settings_available = settings_status == "ok"
+    settings_unverified = settings_status in ("missing", "unreadable")
+    categories_by_source = {}
+    settings_key_present = settings_available and "ANTHROPIC_BASE_URL" in env
+    settings_empty = False
+    if settings_key_present:
+        raw_setting = env.get("ANTHROPIC_BASE_URL")
+        if isinstance(raw_setting, str) and raw_setting == "":
+            settings_empty = True
+            categories_by_source["settings_env"] = "unset"
+        else:
+            categories_by_source["settings_env"] = classify_anthropic_base_url(raw_setting)
+
+    process_present = False
+    raw_process = os.environ.get("ANTHROPIC_BASE_URL")
+    if isinstance(raw_process, str) and raw_process != "":
+        process_present = True
+        categories_by_source["process_env"] = classify_anthropic_base_url(raw_process)
+
+    if settings_key_present:
+        effective_source = "settings_env"
+        effective_category = "unset" if settings_empty else categories_by_source["settings_env"]
+    elif process_present:
+        effective_source = "process_env"
+        effective_category = categories_by_source["process_env"]
+    else:
+        effective_source = "none"
+        effective_category = "unset"
+
+    priority = ("third_party", "loopback", "invalid", "official")
+    chosen = "unset"
+    for category in priority:
+        if category in categories_by_source.values():
+            chosen = category
+            break
+    non_official_categories = ("third_party", "loopback", "invalid")
+    non_official_sources = [
+        source for source, category in categories_by_source.items() if category in non_official_categories
+    ]
+    settings_override_unverified = settings_unverified and not settings_key_present
+    sources_differ = (
+        settings_key_present
+        and process_present
+        and categories_by_source["settings_env"] != categories_by_source["process_env"]
+    )
+    details = {
+        "configured": any(category != "unset" for category in categories_by_source.values()),
+        "domainCategory": chosen,
+        "categoriesBySource": categories_by_source,
+        "settingsAvailable": settings_available,
+        "fullUrlEmitted": False,
+        "effectiveSource": effective_source,
+        "effectiveCategory": effective_category,
+        "sourcesDiffer": sources_differ,
+        "settingsUnverified": settings_override_unverified,
+        "settingsEmptyCancelsShell": settings_empty and process_present,
+        "precedenceNote": BASE_URL_PRECEDENCE_NOTE,
+    }
+
+    if settings_override_unverified:
+        if process_present:
+            process_label = base_url_category_label(categories_by_source["process_env"])
+            extra = ""
+            if categories_by_source["process_env"] in non_official_categories:
+                extra = "; Claude Code can still send nonessential telemetry and feature-flag traffic to Anthropic/Datadog endpoints unless disabled"
+            add_check(
+                "anthropic_base_url",
+                "warn",
+                f"ANTHROPIC_BASE_URL in shell environment is {process_label} (full URL omitted), but Claude settings "
+                f"could not be read; the settings override could not be verified{extra}",
+                details,
+            )
+        else:
+            add_check(
+                "anthropic_base_url",
+                "warn",
+                "Claude settings JSON unavailable and shell ANTHROPIC_BASE_URL unset; unable to verify ANTHROPIC_BASE_URL",
+                details,
+            )
+        return
+
+    if sources_differ:
+        settings_label = base_url_category_label(categories_by_source["settings_env"])
+        process_label = base_url_category_label(categories_by_source["process_env"])
+        if settings_empty:
+            settings_label = "an explicit empty string (treated as unset, cancels the shell export)"
+        summary = (
+            f"ANTHROPIC_BASE_URL differs by source: settings env is {settings_label}, shell environment is "
+            f"{process_label} (full URLs omitted); {BASE_URL_PRECEDENCE_NOTE}"
+        )
+        if non_official_sources:
+            summary += "; a non-official source is present"
+        if chosen in ("third_party", "loopback"):
+            summary += "; Claude Code can still send nonessential telemetry and feature-flag traffic to Anthropic/Datadog endpoints unless disabled"
+        status = "warn" if non_official_sources else "pass"
+        add_check("anthropic_base_url", status, summary, details)
+        return
+
+    if not categories_by_source:
+        add_check(
+            "anthropic_base_url",
+            "pass",
+            "ANTHROPIC_BASE_URL not set in settings env or shell environment",
+            details,
+        )
+        return
+
+    if settings_empty:
+        add_check(
+            "anthropic_base_url",
+            "pass",
+            "ANTHROPIC_BASE_URL is explicitly empty in settings env (treated as unset)",
+            details,
+        )
+        return
+
+    if chosen == "official":
+        add_check(
+            "anthropic_base_url",
+            "pass",
+            "ANTHROPIC_BASE_URL points to the official Anthropic API host (full URL omitted)",
+            details,
+        )
+    elif chosen in ("third_party", "loopback"):
+        label = "a third-party domain" if chosen == "third_party" else "a loopback endpoint"
+        add_check(
+            "anthropic_base_url",
+            "warn",
+            f"ANTHROPIC_BASE_URL points to {label} (full URL omitted); Claude Code can still send nonessential "
+            "telemetry and feature-flag traffic to Anthropic/Datadog endpoints unless disabled",
+            details,
+        )
+    else:
+        add_check(
+            "anthropic_base_url",
+            "warn",
+            "ANTHROPIC_BASE_URL is set to an invalid or unsupported URL (value omitted)",
             details,
         )
 
@@ -2004,12 +2561,14 @@ def check_flclash_runtime():
 check_software()
 check_listener()
 check_settings()
+check_hosts_file()
 check_lulu_preferences()
 check_lulu_rules()
 check_pac()
 check_flclash_runtime()
 check_claude_desktop_log()
 check_telemetry_env()
+check_anthropic_base_url()
 check_stale_versions()
 check_live_probes()
 

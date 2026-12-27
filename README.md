@@ -78,6 +78,8 @@ Keep the client you already use. If you use neither, take Clash Party: the maint
 
 Some rules match verification, support, and telemetry domains that other apps use too, such as `challenges.cloudflare.com`, `statsig.com`, and `intercom.io`. UDP to those domains is rejected for every app. With FlClash, TCP to them also goes through the Claude route, so it fails while that route is blocked. The guides list all domains.
 
+The network layer controls where Claude connects, not what Claude sends inside an allowed request: prompts, files, account and device identifiers, working directory, git context, and telemetry can still go through the proxy. `includeGitInstructions` can remove git instructions and the git status snapshot from model requests. See the [architecture guide](skills/claude-ip-shield/references/architecture-and-layers.md#network-layer-boundary) for what the network layer can and cannot protect, and the [verification guide](skills/claude-ip-shield/references/verification-and-false-positives.md) for the audit checks.
+
 <table>
 <tr>
 <td width="46%" valign="middle">
@@ -208,16 +210,18 @@ claude-ip-shield audit (client=clash-party, reason=clash_party_app_present, port
   [PASS      ] software: All core applications detected (client=clash-party, reason=clash_party_app_present)
   [PASS      ] listener: Dedicated loopback listener active on 127.0.0.1:17896
   [PASS      ] settings: All 4 proxy keys pinned to loopback port 17896 with safe IPv4/IPv6 loopback NO_PROXY
+  [PASS      ] hosts_file: Hosts file has no Claude-related domain rewrites (2 hostname entries scanned)
   [PASS      ] lulu_preferences: LuLu active passive mode verified (disabled=false, passiveMode=true, action=0, rules=0, allowLocalHost=false, useAllowList=false)
   [UNVERIFIED] lulu_rules: LuLu rules plist requires root to read; verify the 5 Anthropic Q6L2SF6YDW rules and 2 block-only directory fallbacks in LuLu UI
   [SKIP      ] pac: Skipped live PAC check in --offline mode (pass --pac-file to audit a local PAC file)
   [SKIP      ] claude_desktop_log: Claude Desktop main.log not found; skipped log health check
   [PASS      ] telemetry_env: All 8/8 recommended privacy/telemetry env flags enabled in settings.json
+  [PASS      ] anthropic_base_url: ANTHROPIC_BASE_URL not set in settings env or shell environment
   [PASS      ] stale_versions: No stale Claude Code binaries found in versions directory
   [SKIP      ] probe_claude_trace: Skipped in --offline mode
   [SKIP      ] probe_anthropic_api: Skipped in --offline mode
   [SKIP      ] probe_siftscience: Skipped in --offline mode
-Overall: UNVERIFIED (pass=6 warn=0 unverified=1 fail=0 skip=5)
+Overall: UNVERIFIED (pass=8 warn=0 unverified=1 fail=0 skip=5)
 ```
 
 Pass `--json` for compact machine-readable output (`schemaVersion: 1`, includes `client` and `clientReason`). Exit codes: `0` pass, `1` fail, `2` bad args, `3` unverified.
@@ -275,7 +279,7 @@ Under Clash Party, setting LuLu `allowLocalHost: false` blocks Chromium/Electron
 <details>
 <summary>Safety guardrails, diagnostics &amp; <code>claude remote-control</code></summary>
 
-Every workflow starts with read-only `audit_claude_ip.sh`, backs up targets, and asks before writing; LuLu's Network Extension approval is always clicked by the human user. On macOS, non-root `lsof` cannot see `root`-owned Clash Party `mihomo` on `17896`; use `netstat -an -p tcp | grep 17896`. If you use `claude remote-control`, keep telemetry enabled (it refuses to start when `DISABLE_TELEMETRY`, `DO_NOT_TRACK`, or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` are set). See [SAFETY.md](SAFETY.md).
+Every workflow starts with read-only `audit_claude_ip.sh`, backs up targets, and asks before writing; LuLu's Network Extension approval is always clicked by the human user. On macOS, non-root `lsof` cannot see `root`-owned Clash Party `mihomo` on `17896`; use `netstat -an -p tcp | grep 17896`. If you use `claude remote-control`, variables that disable nonessential traffic or feature flags (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, `DISABLE_GROWTHBOOK`) and a non-Anthropic `ANTHROPIC_BASE_URL` make it unavailable; see the [remote-control trade-off](skills/claude-ip-shield/references/architecture-and-layers.md#claude-remote-control-trade-off) for `DISABLE_TELEMETRY`/`DO_NOT_TRACK` versions and Trusted Devices. See [SAFETY.md](SAFETY.md).
 
 </details>
 

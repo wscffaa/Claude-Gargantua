@@ -21,8 +21,15 @@
 
 - 不接触凭据与密钥：`audit_claude_ip.sh` 与 Skill 绝不读取、打印、记录或传输 API Key（`ANTHROPIC_API_KEY`）、认证令牌、代理账号密码、浏览器 Cookie、订阅链接或节点名称。
 - 不泄露原始诊断信息：`--json` 与文本报告仅输出严格脱敏的布尔值、计数与枚举（`schemaVersion: 1`），绝不回显原始代理 URL、`NO_PROXY` 主机名、LuLu 活动 profile 名称、原始 `curl` stderr、原始 `main.log` 内容或用户 IP。
+- 不回显原始 hosts 或 Base URL：`audit_claude_ip.sh` 仅输出匹配到的域名、计数、布尔值与域名类别；绝不打印完整 `ANTHROPIC_BASE_URL`、凭据、hosts 注释或无关地址，也绝不修改 `/etc/hosts`。
 - 不做提权操作：`audit_claude_ip.sh` 绝不调用 `sudo` 且不写磁盘；遇 root 权限 LuLu 文件不可读时返回退出码 `3`（`unverified`），绝不强行提权或伪造通过。
 - 不动无关宿主配置且无遥测：绝不修改无关 macOS 应用、系统文件、SSH 密钥或 Shell 配置，工具本身不含任何埋点或上报请求。
+
+## 网络层防护边界
+
+代理、PAC/中继规则、LuLu 与 `pf` 控制 Claude 连接的去向并阻断直连回落，但无法检查或阻止允许请求内部发送的数据，例如提示词、文件、账号标识、工作目录、Git 上下文或登录邮箱。遥测变量与自定义 `ANTHROPIC_BASE_URL` 不会移除模型请求数据或全部后台流量；完整边界与 `includeGitInstructions` 选项见[架构指南](skills/claude-ip-shield/references/architecture-and-layers.md#network-layer-boundary)。
+
+需要用 `claude remote-control` 时，关闭非必要流量或功能开关的变量（`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`、`CLAUDE_CODE_DISABLE_FEATURE_FLAGS`、`DISABLE_GROWTHBOOK`）以及非 Anthropic 的 `ANTHROPIC_BASE_URL` 会让它不可用；`DISABLE_TELEMETRY`/`DO_NOT_TRACK` 的版本与 Trusted Devices 条件见 [remote-control 说明](skills/claude-ip-shield/references/architecture-and-layers.md#claude-remote-control-trade-off)。
 
 ## 必须由人工完成的系统授权门禁
 

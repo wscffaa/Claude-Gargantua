@@ -21,8 +21,15 @@ Every workflow starts with the strictly read-only script `skills/claude-ip-shiel
 
 - No credential or secret access: `audit_claude_ip.sh` and the skill never read, print, log, or transmit API keys (`ANTHROPIC_API_KEY`), auth tokens, proxy usernames/passwords, browser cookies, subscription URLs, or node names.
 - No raw diagnostic leaks: `--json` and text reports emit only sanitized booleans, counts, and enums (`schemaVersion: 1`), never raw proxy URLs, `NO_PROXY` hostnames, active LuLu profile names, raw `curl` stderr, raw `main.log` lines, or user IPs.
+- No raw hosts or base-URL echoes: `audit_claude_ip.sh` reports only matched domain names, counts, booleans, and domain categories; it never prints full `ANTHROPIC_BASE_URL` values, credentials, hosts file comments, or arbitrary addresses, and it never edits `/etc/hosts`.
 - No privilege escalation: `audit_claude_ip.sh` never invokes `sudo` and never writes to disk; when root-owned LuLu files cannot be read, it exits `3` (`unverified`) rather than escalating privileges or faking a pass.
 - No unrelated host changes or telemetry: unrelated macOS apps, system files, SSH keys, and shell profiles are never modified, and the tool makes no analytics or phone-home requests.
+
+## Network-Layer Protection Boundary
+
+The proxy, PAC/relay rules, LuLu, and `pf` control where Claude connects and block direct fallbacks, but they cannot inspect or stop data sent inside allowed requests such as prompts, files, account identifiers, working directory, git context, or login email. Telemetry flags and a custom `ANTHROPIC_BASE_URL` do not remove model-request data or all background traffic; see [architecture-and-layers.md](skills/claude-ip-shield/references/architecture-and-layers.md#network-layer-boundary) for the full boundary and `includeGitInstructions` options.
+
+If you use `claude remote-control`, variables that disable nonessential traffic or feature flags (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, `DISABLE_GROWTHBOOK`) and a non-Anthropic `ANTHROPIC_BASE_URL` make it unavailable; see the [remote-control trade-off](skills/claude-ip-shield/references/architecture-and-layers.md#claude-remote-control-trade-off) for `DISABLE_TELEMETRY`/`DO_NOT_TRACK` versions and Trusted Devices.
 
 ## Human-Only OS Approval Gates
 

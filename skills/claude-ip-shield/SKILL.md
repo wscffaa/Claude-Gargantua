@@ -41,7 +41,7 @@ The FlClash part has not been tested on real hardware by the maintainer. Tell th
 4. **Verify.** Run the audit without `--offline`, then open `https://ip.net.coffee/claude/` in a browser that uses `127.0.0.1:17896` (`Claude Browser.app` with FlClash). Make the nodes unavailable, or click **Block** with FlClash, and confirm that requests through the port fail. Never send a direct request to Claude. With FlClash, also run `sudo sh flclash/killswitch.sh status` and confirm rule mode, TUN, and the relay script.
 5. **Roll back** when asked, one layer at a time: [references/rollback-and-troubleshooting.md](references/rollback-and-troubleshooting.md) for Clash Party, or [references/flclash.md](references/flclash.md#roll-back) for FlClash.
 
-`claude remote-control` needs telemetry on, so skip the optional privacy flags if the user relies on it.
+`claude remote-control` is unavailable when variables that disable nonessential traffic or feature flags (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, `DISABLE_GROWTHBOOK`) or a non-Anthropic `ANTHROPIC_BASE_URL` are set; see [references/architecture-and-layers.md](references/architecture-and-layers.md#claude-remote-control-trade-off) for `DISABLE_TELEMETRY`/`DO_NOT_TRACK` versions and Trusted Devices.
 
 ## Switching Between Clients
 

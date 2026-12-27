@@ -23,6 +23,7 @@ Useful flags:
 - `--lulu-plist <path>` / `--lulu-rules <path>`: override default `/Library/Objective-See/LuLu/preferences.plist` and active-profile `rules.plist`.
 - `--claude-log <path>`: override default `~/Library/Logs/Claude/main.log` for the optional `[bootPreconnect]` / `ERR_INVALID_HANDLE` check.
 - `--claude-versions-dir <path>`: override default `~/.local/share/claude/versions` for the read-only `stale_versions` check.
+- `--hosts-file <path>`: override default `/etc/hosts` for the read-only `hosts_file` check (also readable from `AUDIT_HOSTS_FILE`).
 
 ### Exit codes
 
@@ -43,7 +44,9 @@ Useful flags:
 | Fail-closed PAC (`pac`) | Clash Party | macOS `scutil --proxy` PAC enabled at `http://127.0.0.1:10000/pac` (online), all 6 core Anthropic domains routed to `PROXY 127.0.0.1:17896` with zero `DIRECT` fallback, and all 8 recommended verification/telemetry domains present (`warn` if an older valid 18-domain PAC omits them, `pass` when all 26 are present). Skipped under FlClash |
 | FlClash runtime (`flclash_runtime`) | FlClash | Always `unverified` (exit `3` only when no other check fails): run `sudo sh flclash/killswitch.sh status` and confirm rule mode, TUN enabled, and `flclash-relay.js` attached to every profile |
 | Claude Desktop log (`claude_desktop_log`) | Both (different rule) | Optional read-only tail check on `~/Library/Logs/Claude/main.log`. Clash Party: latest `[bootPreconnect] proxy` line is `(proxied)` (never `(direct)`) and zero recent `ERR_INVALID_HANDLE` errors. FlClash: observation-only (`pass` with `observationOnly: true`, never fails on `(direct)`) |
-| Privacy/telemetry flags (`telemetry_env`) | Both | Non-failing read-only check (`pass` when all 8 recommended flags are `"1"`/`"true"`, `warn` otherwise; emits booleans only, never values). Note: `claude remote-control` requires telemetry ON |
+| Hosts file (`hosts_file`) | Both | Read-only scan of `/etc/hosts` (or `--hosts-file` / `AUDIT_HOSTS_FILE`): `fail` when `claude.ai`, `claude.com`, `anthropic.com`, or their subdomains are mapped to an address (changes connection targets); `warn` when related Claude/telemetry domains are mapped; `pass` when no relevant domain matches; `unverified` when the file is missing, unreadable, not a regular file (for example a pipe or device), or larger than 16 MiB (with a reason). A UTF-8 BOM is supported; lines whose first column is not a valid IPv4 or IPv6 address (IPv6 may include `%scope`) are ignored; aliases, inline comments, and case are handled |
+| Privacy/telemetry flags (`telemetry_env`) | Both | Non-failing read-only check emitting only key names, booleans, and counts, never values. `pass` when all 8 recommended flags are effective and no warning applies; `warn` otherwise. Non-string values (including null) are listed by key and warned as unverifiable. See [Client behavior](#5-client-behavior) for variable semantics and `claude remote-control` |
+| Base URL (`anthropic_base_url`) | Both | Checks `ANTHROPIC_BASE_URL` in settings `env` and the shell environment. Settings env overrides shell exports for CLI sessions, while the Claude Desktop launch environment takes precedence; differing source categories are reported and any non-official source warns. An explicit empty string in settings cancels the shell export and is treated as unset; missing or unreadable settings with a shell value warn that settings could not be verified. Invalid ports, internal whitespace, backslashes, and control characters are `invalid`; only domain category (`official`, `third_party`, `loopback`, `invalid`, `unset`) is emitted, never the full URL, hostname, or credentials |
 | Stale CLI versions (`stale_versions`) | Both | Non-failing read-only scan of `~/.local/share/claude/versions/` for stale unlinked binaries (`pass` when none found, `warn` when older unlinked versions remain) |
 | Live probe: `claude.ai/cdn-cgi/trace` | Both | Isolated `curl -q --noproxy '' --proxy http://127.0.0.1:17896` returns valid 2-letter `loc=` and `tls=TLSv1.3` |
 | Live probe: `api.anthropic.com/v1/models` | Both | Isolated proxy probe returns HTTP `401` (reachable without credentials) |
@@ -97,10 +100,20 @@ When running manual checks or the optional third-party diagnostic `npx claude-le
   - Verify the dedicated proxy chain separately with `curl -q --silent --show-error --noproxy '' --proxy http://127.0.0.1:17896 --max-time 8 https://claude.ai/cdn-cgi/trace` (proves the `127.0.0.1:17896` listener chain, independent of Fake-IP/TUN).
   - Verify end-to-end browser egress at `https://ip.net.coffee/claude/`.
 
-## 5. Claude Code `v2.1.358` Binary Verification Notes (Dec 2026)
+## 5. Client Behavior
 
-Direct inspection of the macOS Claude Code `v2.1.358` binary confirms three practical facts for operators:
+| Variable or behavior | Actual effect | Official docs |
+|---|---|---|
+| `DISABLE_TELEMETRY` | Any non-empty value opts out; `0` or `false` still turns telemetry off. | [env-vars](https://code.claude.com/docs/en/env-vars) |
+| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | Any non-empty value disables nonessential traffic; `0` or `false` still disables it. | [env-vars](https://code.claude.com/docs/en/env-vars) |
+| `DISABLE_ERROR_REPORTING` | Any non-empty value opts out; `0` or `false` still turns error reporting off. | [env-vars](https://code.claude.com/docs/en/env-vars) |
+| `DO_NOT_TRACK` | Standard boolean; `0`, `false`, `no`, or `off` leaves telemetry on. | [env-vars](https://code.claude.com/docs/en/env-vars) |
+| `DISABLE_AUTOUPDATER`, `DISABLE_GROWTHBOOK`, `DISABLE_FEEDBACK_COMMAND` | Standard booleans; set `1` (or `true`/`yes`/`on`) to disable; `0` or `false` leaves the feature on. | [env-vars](https://code.claude.com/docs/en/env-vars) |
+| `ANTHROPIC_BASE_URL` on a non-Anthropic host | Nonessential telemetry, feature-flag, and version-check traffic still goes outside the gateway path; set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` to stop it. | [llm-gateway-connect](https://code.claude.com/docs/en/llm-gateway-connect), [network-config](https://code.claude.com/docs/en/network-config) |
+| `includeGitInstructions` / `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS` | `includeGitInstructions: false` or `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1` removes built-in commit/PR instructions and the git status snapshot; the environment variable takes precedence. | [settings-reference](https://code.claude.com/docs/en/settings-reference), [env-vars](https://code.claude.com/docs/en/env-vars) |
+| `claude remote-control` | Unavailable with variables that disable nonessential traffic or feature flags (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, `DISABLE_GROWTHBOOK`) or a non-Anthropic `ANTHROPIC_BASE_URL`; see [architecture-and-layers.md](architecture-and-layers.md#claude-remote-control-trade-off) for `DISABLE_TELEMETRY`/`DO_NOT_TRACK` versions and Trusted Devices. | [remote-control](https://code.claude.com/docs/en/remote-control) |
+| `CLAUDE_CODE_WITHHOLD_PRODUCT_EVENTS` | Not documented in official env-vars docs; the audit keeps conservative `1`/`true` behavior. | [env-vars](https://code.claude.com/docs/en/env-vars) |
 
-- No literal or XOR-91 `Asia/Shanghai` prompt steganography was found in the binary.
-- Standard telemetry and environment signals remain present: Datadog intake, `event_logging`, GrowthBook feature evaluation, persistent `device_id`, and standard JavaScript `Intl.DateTimeFormat().resolvedOptions().timeZone`. Keeping verification and telemetry domains (`datadoghq.com`, `statsig.com`, `statsigapi.net`, `growthbook.io`, `challenges.cloudflare.com`, `arkoselabs.com`, `intercom.io`, `intercom.com`) pinned to the same dedicated proxy group avoids split-IP correlation.
-- `claude remote-control` explicitly checks telemetry flags and refuses to start when `DISABLE_TELEMETRY`, `DO_NOT_TRACK`, or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` are set; leave those unset if you use `remote-control`.
+## 6. Network-Layer Protection Boundary
+
+The network layer controls where Claude connects and checks local configuration, but it does not inspect or remove data sent inside allowed requests. See [architecture-and-layers.md](architecture-and-layers.md#network-layer-boundary) for the full boundary, platform limits, and `includeGitInstructions` options.

@@ -6,10 +6,15 @@ All notable changes to `Claude-Gargantua` (formerly `claude-ip-shield`) are docu
 
 ### Added
 
+- Added a read-only `hosts_file` check to `audit_claude_ip.sh` (`--hosts-file` / `AUDIT_HOSTS_FILE`, default `/etc/hosts`): rewrites of core domains (`claude.ai`, `claude.com`, `anthropic.com`) or their subdomains fail because they can change connection targets, related Claude/telemetry domain rewrites warn, a missing or unreadable hosts file reports `unverified` instead of passing, and lines whose first column is not a valid IPv4 or IPv6 address (IPv6 may include `%scope`) are ignored.
+- Extended `telemetry_env` with warnings for `0`/`false` telemetry flag values (no values echoed) and added `anthropic_base_url`, which reports only the domain category when `ANTHROPIC_BASE_URL` targets a third-party or loopback endpoint and omits the full URL.
+- Documented the network-layer protection boundary (what proxy, DNS, and firewall layers can and cannot protect), the `includeGitInstructions` setting and `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS` environment variable, and Claude Code `v2.1.358` telemetry behavior across README, SAFETY, and skill references.
 - Unified Clash Party and FlClash into a single four-layer macOS design (`Layer 1`: choose Clash Party or FlClash on `127.0.0.1:17896`; `Layer 2`: identical 6 `~/.claude/settings.json` keys; `Layer 3`: LuLu passive mode or `pf`; `Layer 4`: read-only audit with `--client auto|clash-party|flclash`), including the FlClash implementation (`skills/claude-ip-shield/flclash/`, `references/flclash.md`, `tests/test_flclash.py`, contributed by `@lucasmen9527` in PR #10 and not tested on real hardware by the maintainer), expanded `flclash-relay.js` to match all 6 process/path rules and 14 domain suffixes (omitting STUN port rules because the relay has `udp: false`) with an offline parity test, and updated the public-release manifest to 60 files. Public CI with pinned `mihomo` `v1.19.34`, `FLCLASH_LIVE_PORT_TESTS=1`, and explicit required-test-ID verification runs these tests on Ubuntu and macOS.
 
 ### Fixed
 
+- Hardened the new audit checks: `hosts_file` handles a UTF-8 BOM, reports non-regular files and files over 16 MiB as `unverified` with a reason, and scans only lines with a valid IPv4 or IPv6 first column; `anthropic_base_url` rejects invalid, out-of-range, or empty ports, internal whitespace, backslashes, and control characters as `invalid`, reports settings-versus-shell categories and settings precedence, treats an explicit empty settings string as unset, and warns when settings cannot be read; `telemetry_env` lists non-string values (including null) by key as unverifiable; and false-value warnings state `0`, `false`, `no`, or `off` without echoing the actual value.
+- Corrected `claude remote-control` guidance in audit output and documentation: `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, `DISABLE_GROWTHBOOK`, and a non-Anthropic `ANTHROPIC_BASE_URL` make it unavailable, while `DISABLE_TELEMETRY` or `DO_NOT_TRACK` alone remain compatible on Claude Code v2.1.283+ (Desktop app v2.1.304+) unless Trusted Devices is required.
 - Rejected all UDP (not only UDP/443 on two processes) for every matched Claude process and domain before the group rules in both `templates/clash-party-override.js` and `templates/clash-party-override.yaml` so `mihomo` cannot skip a non-UDP Claude outbound into everyday proxy rules.
 - Hardened the FlClash scripts:
   - Added `153.61.224.0/22` to both `flclash-relay.js` and `killswitch.sh`.
@@ -22,6 +27,10 @@ All notable changes to `Claude-Gargantua` (formerly `claude-ip-shield`) are docu
 - Updated `audit_claude_ip.sh` for FlClash: `claude_desktop_log` is observation-only (never fails on `(direct)`), LuLu checks distinguish confirmed full-traffic Desktop blocks (`fail`) from partial/unrecognized rule shapes (`unverified`), and an orphaned `local.claude-egress.core.plist` without `FlClash.app` produces an explicit conflict warning.
 - Fixed `SKILL.md` frontmatter YAML quoting (`description: >-`), aligned switching order across guides (quit clients before removing old protection), and updated `SAFETY.md` / `SAFETY.zh.md`, `README.md` / `README.zh.md`, `docs/architecture.md` / `docs/architecture.zh.md`, and architecture SVGs for accurate FlClash scope, backup filenames, `REJECT` ordering, browser check instructions, shared-domain TCP impact, and Direct-mode leakage risk.
 - Raised the audit's loopback fallback probe timeout from 2 to 8 seconds. A busy Mac can take about 3 seconds to connect to a healthy listener, which was reported as a missing listener.
+
+### Changed
+
+- `telemetry_env` now treats any non-empty value of `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, and `DISABLE_ERROR_REPORTING` as effective, accepts `1`/`true`/`yes`/`on` for standard booleans, and warns without echoing values when values such as `0` or `false` are used; `schemaVersion` remains `1` and exit codes remain `0`/`1`/`2`/`3`.
 
 ## [1.3.0] - 2026-12-24
 

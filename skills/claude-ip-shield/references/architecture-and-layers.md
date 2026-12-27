@@ -34,12 +34,26 @@ Pinning the proxy inside `~/.claude/settings.json` ensures user-level Claude Cod
 2. Merge the `env` block from `templates/claude-settings.env.json` into `~/.claude/settings.json` without removing existing keys:
    - `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` = `"http://127.0.0.1:17896"`
    - `NO_PROXY`, `no_proxy` = `"localhost,127.0.0.1,::1"` (comma- or space-separated; include both IPv4 and IPv6 loopback, and NEVER include `*`, catch-all TLDs, or any Anthropic domain)
-3. **Optional privacy/telemetry flags & `claude remote-control` trade-off**: `audit_claude_ip.sh` also checks 8 optional non-secret privacy env flags (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER`, `DO_NOT_TRACK`, `DISABLE_GROWTHBOOK`, `CLAUDE_CODE_WITHHOLD_PRODUCT_EVENTS`, `DISABLE_FEEDBACK_COMMAND`) as a non-failing `telemetry_env` check (`pass` when all 8 are `"1"`/`"true"`, `warn` otherwise). Verified against Claude Code `v2.1.358`: `claude remote-control` explicitly requires telemetry ON and refuses to start if `DISABLE_TELEMETRY`, `DO_NOT_TRACK`, or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` are set.
-4. **Settings precedence**: `~/.claude/settings.json` is user-level configuration. Higher-precedence managed settings, `.claude/settings.local.json`, project `.claude/settings.json`, or exported shell variables (`HTTP_PROXY`, `NO_PROXY`) can override it. The snippet below checks only the current shell environment (without printing secrets or credentials); to verify effective runtime settings inside Claude Code or Claude Desktop itself, inspect `/status` in Claude Code or verify live traffic in Clash Party's Connections log alongside isolated proxy probes:
+3. **Optional privacy/telemetry flags**: `audit_claude_ip.sh` checks 8 optional non-secret privacy env flags (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER`, `DO_NOT_TRACK`, `DISABLE_GROWTHBOOK`, `CLAUDE_CODE_WITHHOLD_PRODUCT_EVENTS`, `DISABLE_FEEDBACK_COMMAND`) as a non-failing `telemetry_env` check that emits only key names and booleans, never values.
+   - `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, and `DISABLE_ERROR_REPORTING` treat any non-empty value as turning the behavior off, so `0`, `false`, `no`, or `off` still work; the audit warns when they are set to those values and counts them as effective.
+   - `DO_NOT_TRACK`, `DISABLE_AUTOUPDATER`, `DISABLE_GROWTHBOOK`, and `DISABLE_FEEDBACK_COMMAND` are standard booleans; `0`, `false`, `no`, or `off` leave the feature on.
+   - `CLAUDE_CODE_WITHHOLD_PRODUCT_EVENTS` is undocumented; the audit keeps `1`/`true` behavior.
+   - Non-string JSON values for these keys are listed by key name and warned as unverifiable; null is treated the same way.
+4. **`ANTHROPIC_BASE_URL` and `/etc/hosts`**: `audit_claude_ip.sh` checks `ANTHROPIC_BASE_URL` in settings `env` and the shell environment and reports only a domain category (`official`, `third_party`, `loopback`, `invalid`, or `unset`); it never prints the full URL, hostname, or credentials.
+   - URL parsing rejects invalid or out-of-range ports, empty ports, internal whitespace, backslashes, and control characters as `invalid`, while keeping valid ports, case, trailing dots, and outer whitespace.
+   - Settings `env` overrides shell exports for CLI sessions, while the Claude Desktop launch environment takes precedence; the audit reports differing source categories and warns when any source is non-official. An explicit empty string in settings cancels the shell export and is treated as unset; when settings cannot be read and the shell is set, the check warns that settings could not be verified.
+   - It reads `/etc/hosts` (override with `--hosts-file` or `AUDIT_HOSTS_FILE`), supports a UTF-8 BOM, ignores lines whose first column is not a valid IPv4 or IPv6 address (IPv6 may include `%scope`), fails when `claude.ai`, `claude.com`, `anthropic.com`, or their subdomains are mapped, and warns for related Claude/telemetry domains.
+   - Missing or unreadable hosts files, non-regular files (such as pipes or devices), and files over 16 MiB report `unverified` with a reason; symlinks to regular files are read normally.
+5. **`includeGitInstructions`**: set `includeGitInstructions: false` in `~/.claude/settings.json` (default `true`) or `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1` in the environment or settings `env` (takes precedence) to remove built-in commit/PR instructions and the git status snapshot (branch, main branch, `git status`, recent commits); working directory, platform/shell environment, and other request metadata remain.
+6. **Settings precedence**: `~/.claude/settings.json` is user-level configuration. Higher-precedence managed settings, `.claude/settings.local.json`, project `.claude/settings.json`, or exported shell variables (`HTTP_PROXY`, `NO_PROXY`) can override it. The snippet below checks only the current shell environment (without printing secrets or credentials); to verify effective runtime settings inside Claude Code or Claude Desktop itself, inspect `/status` in Claude Code or verify live traffic in Clash Party's Connections log alongside isolated proxy probes:
 
 ```sh
 python3 -c 'import os; print({k: (os.environ.get(k) == "http://127.0.0.1:17896") for k in ("HTTP_PROXY","HTTPS_PROXY","http_proxy","https_proxy")})'
 ```
+
+### Claude remote-control trade-off
+
+`claude remote-control` is unavailable when `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, or `DISABLE_GROWTHBOOK` is set, when `ANTHROPIC_BASE_URL` points at a host other than `api.anthropic.com`, or when using Amazon Bedrock, Google Cloud's Agent Platform, Microsoft Foundry, or a Claude apps gateway. Setting only `DISABLE_TELEMETRY` or `DO_NOT_TRACK` keeps Remote Control available on Claude Code v2.1.283+ (Desktop app v2.1.304+) unless your organization requires Trusted Devices; unset the blocking variable to use Remote Control.
 
 ## Layer 3: LuLu Firewall (v4.6.0+) Passive Mode
 
@@ -93,6 +107,36 @@ codesign -dv --verbose=4 "/Applications/Claude.app/Contents/Frameworks/Electron 
 ```
 
 > **Human approval required**: on first launch, macOS requires a human click in **System Settings → General → Login Items & Extensions** to enable LuLu's Network Extension. Agents must never attempt to automate or bypass this prompt.
+
+## Network-Layer Boundary
+
+### What the network layers protect
+
+- **Where Claude connects**: the proxy layers choose the dedicated port and route, keep `DIRECT` out of the controlled route, reject UDP for matched Claude processes and domains, and fail closed when nodes are unavailable.
+- **Direct connections**: LuLu (Clash Party) and `pf` (FlClash) block direct connections outside the proxy within their documented scope.
+- **Local configuration**: `audit_claude_ip.sh` verifies proxy keys, PAC, firewall rules, stale binaries, telemetry flags, `ANTHROPIC_BASE_URL` category, and `/etc/hosts` rewrites read-only.
+- **Connection-target tampering**: core-domain `/etc/hosts` rewrites fail; related Claude/telemetry domain rewrites warn.
+
+### What the network layers cannot protect
+
+- **Data inside allowed requests**: prompts, file contents, account identifiers, device or session identifiers, working directory, git context, shell/platform environment, and login email can still leave through the proxy.
+- **Telemetry flags**: they control telemetry, error-reporting, and feature-flag channels, not model-request metadata.
+- **Custom `ANTHROPIC_BASE_URL`**: it changes the model endpoint but does not by itself stop nonessential background traffic; set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or individual telemetry flags to stop those channels.
+- **Server-side handling**: retention, risk scoring, and account enforcement are outside the network layer.
+
+### Platform and transport limits
+
+- iOS Shadowrocket rules have no per-app kill switch.
+- FlClash `pf` blocks only Anthropic's published address ranges and depends on TUN, rule mode, and the relay script.
+- The Windows CLI example covers only native `claude.exe`, not browsers, MCP, or WSL.
+- Other applications that share the verification, support, and telemetry domains are affected by those domain rules.
+- `/etc/hosts` rewrites affect only applications that resolve names through the local resolver; an HTTP or SOCKS proxy can resolve names remotely.
+
+### Reducing application-layer context
+
+- `includeGitInstructions: false` in `~/.claude/settings.json` (default `true`) removes built-in commit/PR instructions and the git status snapshot.
+- `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1` removes the same context and takes precedence; working directory, platform/shell environment, and other request metadata remain.
+- `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` stops nonessential background traffic; check the `claude remote-control` trade-off above.
 
 ## FAQ
 

@@ -204,6 +204,9 @@ class AuditFixtureEnv:
         self.settings_path = tmp_dir / "settings.json"
         self.write_settings()
 
+        self.hosts_path = tmp_dir / "hosts"
+        self.write_hosts("127.0.0.1 localhost\n::1 localhost\n")
+
         self.lulu_plist_path = self.lulu_dir / "preferences.plist"
         self.write_lulu_plist()
 
@@ -237,6 +240,9 @@ class AuditFixtureEnv:
         if override_env is not None:
             env_obj = override_env
         self.settings_path.write_text(json.dumps({"env": env_obj}), encoding="utf-8")
+
+    def write_hosts(self, content: str):
+        self.hosts_path.write_text(content, encoding="utf-8")
 
     def write_lulu_plist(
         self,
@@ -332,6 +338,8 @@ else:
 
     def env(self, extra_env=None):
         merged = os.environ.copy()
+        merged.pop("ANTHROPIC_BASE_URL", None)
+        merged.pop("AUDIT_HOSTS_FILE", None)
         merged["PATH"] = f"{self.bin_dir}:{merged.get('PATH', '')}"
         merged["AUDIT_APPS_DIR"] = str(self.apps_dir)
         merged["AUDIT_NETSTAT_CMD"] = str(self.netstat_stub)
@@ -342,7 +350,15 @@ else:
             merged.update(extra_env)
         return merged
 
-    def run_audit(self, *extra_args, pass_lulu_rules=True, lulu_plist_override=None, lulu_rules_override=None, extra_env=None):
+    def run_audit(
+        self,
+        *extra_args,
+        pass_lulu_rules=True,
+        lulu_plist_override=None,
+        lulu_rules_override=None,
+        extra_env=None,
+        hosts_file_override=None,
+    ):
         cmd = [
             str(AUDIT_SCRIPT),
             "--port",
@@ -358,6 +374,8 @@ else:
             "--claude-versions-dir",
             str(self.claude_versions_dir),
         ]
+        if hosts_file_override is not False:
+            cmd.extend(["--hosts-file", str(hosts_file_override or self.hosts_path)])
         if pass_lulu_rules:
             cmd.extend(["--lulu-rules", str(lulu_rules_override or self.lulu_rules_path)])
         cmd.extend(extra_args)
@@ -772,9 +790,15 @@ class TestAuditClaudeIp(unittest.TestCase):
             ["--pac-file"],
             ["--claude-log"],
             ["--claude-versions-dir"],
+            ["--hosts-file"],
         ):
             res = subprocess.run([str(AUDIT_SCRIPT), *bad_args], capture_output=True, text=True, check=False)
             self.assertEqual(res.returncode, 2, f"Expected exit 2 for {bad_args}, got {res.returncode}: {res.stderr}")
+        res_hosts_missing = subprocess.run(
+            [str(AUDIT_SCRIPT), "--hosts-file"], capture_output=True, text=True, check=False
+        )
+        self.assertEqual(res_hosts_missing.returncode, 2)
+        self.assertIn("--hosts-file requires a value", res_hosts_missing.stderr)
 
     def test_templates_clash_party_deepmerge_js_validation_and_lulu_spec(self):
         # 1. YAML template: +key prepend deepMerge, empty-fallback: REJECT, multiline no-DIRECT
@@ -1084,6 +1108,19 @@ assert.strictEqual(fn('https://example.com/', 'example.com'), 'PROXY 127.0.0.1:7
             self.assertEqual(tel_def["status"], "warn")
             self.assertEqual(tel_def["details"]["enabledCount"], 0)
             self.assertEqual(tel_def["details"]["totalCount"], 8)
+            self.assertIn("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", tel_def["summary"])
+            self.assertIn("CLAUDE_CODE_DISABLE_FEATURE_FLAGS", tel_def["summary"])
+            self.assertIn("DISABLE_GROWTHBOOK", tel_def["summary"])
+            self.assertIn("non-Anthropic ANTHROPIC_BASE_URL", tel_def["summary"])
+            self.assertNotIn("requires telemetry ON", tel_def["summary"])
+            self.assertNotIn("refuses to start", tel_def["summary"])
+            self.assertEqual(
+                tel_def["details"]["remoteControlNote"],
+                "claude remote-control is unavailable with CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "
+                "CLAUDE_CODE_DISABLE_FEATURE_FLAGS, DISABLE_GROWTHBOOK, or non-Anthropic ANTHROPIC_BASE_URL",
+            )
+            self.assertNotIn("v2.1.283", tel_def["summary"])
+            self.assertNotIn("Trusted Devices", tel_def["summary"])
             sv_def = next(c for c in data_def["checks"] if c["id"] == "stale_versions")
             self.assertEqual(sv_def["status"], "pass")
             self.assertEqual(sv_def["details"]["staleCount"], 0)
@@ -1137,6 +1174,665 @@ assert.strictEqual(fn('https://example.com/', 'example.com'), 'PROXY 127.0.0.1:7
             sv_clean = next(c for c in json.loads(res_clean.stdout)["checks"] if c["id"] == "stale_versions")
             self.assertEqual(sv_clean["status"], "pass")
             self.assertEqual(sv_clean["details"]["staleCount"], 0)
+
+    def test_hosts_file_check_core_related_boundaries_and_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+
+            # 1. Comments, inline comments, unrelated domains, and near-miss names -> PASS
+            fx.write_hosts(
+                "# 127.0.0.1 claude.ai\n"
+                "127.0.0.1 localhost notclaude.ai evilclaude.com claude.ai.example.com\n"
+                "::1 localhost # trailing comment\n"
+                "192.0.2.10 example.com\n"
+                "127.0.0.1\n"
+            )
+            res_clean = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_clean.returncode, 0, res_clean.stdout + res_clean.stderr)
+            hosts_clean = next(c for c in json.loads(res_clean.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_clean["status"], "pass")
+            self.assertEqual(hosts_clean["details"]["coreMatchCount"], 0)
+            self.assertEqual(hosts_clean["details"]["relatedMatchCount"], 0)
+
+            # 1b. Lines whose first column is not a valid IPv4 or IPv6 (with optional %scope) -> ignored, never fail/warn
+            fx.write_hosts(
+                "claude.ai 127.0.0.1\n"
+                "not-an-ip claude.ai statsig.com\n"
+                "127.0.0.1.1 claude.ai\n"
+                "127.0.0.1%lo claude.ai\n"
+                "fe80::1% claude.ai\n"
+                "999.1.1.1 anthropic.com\n"
+            )
+            res_invalid_ip = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_invalid_ip.returncode, 0, res_invalid_ip.stdout)
+            hosts_invalid_ip = next(c for c in json.loads(res_invalid_ip.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_invalid_ip["status"], "pass")
+            self.assertEqual(hosts_invalid_ip["details"]["entryCount"], 0)
+            self.assertEqual(hosts_invalid_ip["details"]["coreMatchCount"], 0)
+            self.assertEqual(hosts_invalid_ip["details"]["relatedMatchCount"], 0)
+
+            # 1c. Valid IPv6 with %scope and plain IPv6 are counted
+            fx.write_hosts("fe80::1%lo0 claude.ai\n::1 statsig.com\n")
+            res_scoped = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_scoped.returncode, 1, res_scoped.stdout)
+            hosts_scoped = next(c for c in json.loads(res_scoped.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_scoped["status"], "fail")
+            self.assertEqual(hosts_scoped["details"]["coreMatches"], ["claude.ai"])
+            self.assertEqual(hosts_scoped["details"]["relatedMatches"], ["statsig.com"])
+            self.assertEqual(hosts_scoped["details"]["entryCount"], 2)
+
+            # 1d. UTF-8 BOM first line: core domain fails, related domain warns (never silently skipped)
+            fx.hosts_path.write_bytes(b"\xef\xbb\xbf127.0.0.1 claude.ai\n")
+            res_bom_core = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_bom_core.returncode, 1, res_bom_core.stdout)
+            hosts_bom_core = next(c for c in json.loads(res_bom_core.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_bom_core["status"], "fail")
+            self.assertEqual(hosts_bom_core["details"]["coreMatches"], ["claude.ai"])
+            self.assertEqual(hosts_bom_core["details"]["entryCount"], 1)
+
+            fx.hosts_path.write_bytes(b"\xef\xbb\xbf127.0.0.1 statsig.com\n")
+            res_bom_related = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_bom_related.returncode, 0, res_bom_related.stdout)
+            hosts_bom_related = next(
+                c for c in json.loads(res_bom_related.stdout)["checks"] if c["id"] == "hosts_file"
+            )
+            self.assertEqual(hosts_bom_related["status"], "warn")
+            self.assertEqual(hosts_bom_related["details"]["relatedMatches"], ["statsig.com"])
+            self.assertEqual(hosts_bom_related["details"]["entryCount"], 1)
+
+            # 1e. CRLF, tabs, mixed case, trailing dot, multiple aliases, and invalid lines in one file
+            fx.hosts_path.write_bytes(
+                b"# comment\r\n"
+                b"127.0.0.1\tLOGIN.CLAUDE.AI.\tstatsig.com\t# inline comment\r\n"
+                b"not-an-ip claude.com\r\n"
+                b"fe80::1%lo0 anthropic.com\r\n"
+                b"127.0.0.1%lo claude.ai\r\n"
+            )
+            res_combo = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_combo.returncode, 1, res_combo.stdout)
+            hosts_combo = next(c for c in json.loads(res_combo.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_combo["status"], "fail")
+            self.assertEqual(hosts_combo["details"]["coreMatches"], ["anthropic.com", "login.claude.ai"])
+            self.assertEqual(hosts_combo["details"]["relatedMatches"], ["statsig.com"])
+            self.assertEqual(hosts_combo["details"]["entryCount"], 3)
+
+            # 1f. Non-UTF-8 bytes are replaced rather than aborting the scan
+            fx.hosts_path.write_bytes(
+                b"127.0.0.1 localhost # \xff\xfe\n"
+                b"127.0.0.1 claude.ai # \xff\n"
+            )
+            res_nonutf8 = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_nonutf8.returncode, 1, res_nonutf8.stdout)
+            hosts_nonutf8 = next(c for c in json.loads(res_nonutf8.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_nonutf8["status"], "fail")
+            self.assertEqual(hosts_nonutf8["details"]["coreMatches"], ["claude.ai"])
+
+            # 2. Empty hosts file -> PASS with zero scanned entries
+            fx.write_hosts("")
+            res_empty = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_empty.returncode, 0, res_empty.stdout)
+            hosts_empty = next(c for c in json.loads(res_empty.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_empty["status"], "pass")
+            self.assertEqual(hosts_empty["details"]["entryCount"], 0)
+
+            # 3. Core domain exact/subdomain, case-insensitive, multi-alias, inline comment -> FAIL
+            fx.write_hosts("127.0.0.1 API.ANTHROPIC.COM console.anthropic.com # inline\n")
+            res_core = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_core.returncode, 1, res_core.stdout)
+            hosts_core = next(c for c in json.loads(res_core.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_core["status"], "fail")
+            self.assertEqual(hosts_core["details"]["coreMatches"], ["api.anthropic.com", "console.anthropic.com"])
+            self.assertIn("core Claude domain", hosts_core["summary"])
+
+            # Trailing dot and uppercase core domain still fail
+            fx.write_hosts("127.0.0.1 claude.ai.\n127.0.0.1 WWW.CLAUDE.COM\n")
+            res_dot = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_dot.returncode, 1, res_dot.stdout)
+            hosts_dot = next(c for c in json.loads(res_dot.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_dot["status"], "fail")
+            self.assertEqual(hosts_dot["details"]["coreMatches"], ["claude.ai", "www.claude.com"])
+
+            # 4. Related domain only -> WARN (exit 0)
+            fx.write_hosts("127.0.0.1 statsig.com\n")
+            res_related = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_related.returncode, 0, res_related.stdout)
+            hosts_related = next(c for c in json.loads(res_related.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_related["status"], "warn")
+            self.assertEqual(hosts_related["details"]["relatedMatches"], ["statsig.com"])
+            self.assertEqual(hosts_related["details"]["coreMatchCount"], 0)
+
+            # Core and related together -> FAIL, both recorded
+            fx.write_hosts("127.0.0.1 statsig.com claude.ai\n")
+            res_both = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_both.returncode, 1, res_both.stdout)
+            hosts_both = next(c for c in json.loads(res_both.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_both["status"], "fail")
+            self.assertEqual(hosts_both["details"]["coreMatches"], ["claude.ai"])
+            self.assertEqual(hosts_both["details"]["relatedMatches"], ["statsig.com"])
+
+            # 5. Missing hosts file -> UNVERIFIED (never pass)
+            fx.hosts_path.unlink()
+            res_missing = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_missing.returncode, 3, res_missing.stdout)
+            hosts_missing = next(c for c in json.loads(res_missing.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_missing["status"], "unverified")
+            self.assertFalse(hosts_missing["details"]["readable"])
+            self.assertEqual(hosts_missing["details"]["reason"], "missing")
+
+            # 6. Directory path -> UNVERIFIED
+            fx.hosts_path.mkdir()
+            res_dir = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_dir.returncode, 3, res_dir.stdout)
+            hosts_dir = next(c for c in json.loads(res_dir.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_dir["status"], "unverified")
+            self.assertEqual(hosts_dir["details"]["reason"], "not_regular_file")
+            fx.hosts_path.rmdir()
+
+            # 7. Unreadable file (permission denied) -> UNVERIFIED
+            fx.write_hosts("127.0.0.1 localhost\n")
+            if hasattr(os, "geteuid") and os.geteuid() != 0:
+                fx.hosts_path.chmod(0)
+                try:
+                    res_unreadable = fx.run_audit("--offline", "--json")
+                    self.assertEqual(res_unreadable.returncode, 3, res_unreadable.stdout)
+                    hosts_unreadable = next(
+                        c for c in json.loads(res_unreadable.stdout)["checks"] if c["id"] == "hosts_file"
+                    )
+                    self.assertEqual(hosts_unreadable["status"], "unverified")
+                    self.assertEqual(hosts_unreadable["details"]["reason"], "unreadable")
+                finally:
+                    fx.hosts_path.chmod(0o600)
+
+            # 8. Environment variable override AUDIT_HOSTS_FILE works when CLI flag is omitted
+            env_hosts = Path(tmp) / "env-hosts"
+            env_hosts.write_text("127.0.0.1 anthropic.com\n", encoding="utf-8")
+            res_env = fx.run_audit(
+                "--offline",
+                "--json",
+                hosts_file_override=False,
+                extra_env={"AUDIT_HOSTS_FILE": str(env_hosts)},
+            )
+            self.assertEqual(res_env.returncode, 1, res_env.stdout)
+            hosts_env = next(c for c in json.loads(res_env.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_env["status"], "fail")
+            self.assertEqual(hosts_env["details"]["coreMatches"], ["anthropic.com"])
+
+            # 9. Symlink to a regular hosts file is followed and readable
+            symlink_target = Path(tmp) / "symlink-hosts"
+            symlink_target.write_text("127.0.0.1 claude.ai\n", encoding="utf-8")
+            symlink_hosts = Path(tmp) / "hosts-link"
+            symlink_hosts.symlink_to(symlink_target)
+            res_symlink = fx.run_audit("--offline", "--json", hosts_file_override=symlink_hosts)
+            self.assertEqual(res_symlink.returncode, 1, res_symlink.stdout)
+            hosts_symlink = next(c for c in json.loads(res_symlink.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_symlink["status"], "fail")
+            self.assertEqual(hosts_symlink["details"]["coreMatches"], ["claude.ai"])
+
+            # 10. Non-regular file (FIFO) -> UNVERIFIED without blocking
+            if hasattr(os, "mkfifo"):
+                fifo_hosts = Path(tmp) / "hosts-fifo"
+                os.mkfifo(fifo_hosts)
+                res_fifo = fx.run_audit("--offline", "--json", hosts_file_override=fifo_hosts)
+                self.assertEqual(res_fifo.returncode, 3, res_fifo.stdout)
+                hosts_fifo = next(c for c in json.loads(res_fifo.stdout)["checks"] if c["id"] == "hosts_file")
+                self.assertEqual(hosts_fifo["status"], "unverified")
+                self.assertEqual(hosts_fifo["details"]["reason"], "not_regular_file")
+
+            # 11. File larger than 16 MiB -> UNVERIFIED with reason
+            big_hosts = Path(tmp) / "hosts-too-large"
+            with open(big_hosts, "wb") as fh:
+                fh.truncate(16 * 1024 * 1024 + 1)
+            res_big = fx.run_audit("--offline", "--json", hosts_file_override=big_hosts)
+            self.assertEqual(res_big.returncode, 3, res_big.stdout)
+            hosts_big = next(c for c in json.loads(res_big.stdout)["checks"] if c["id"] == "hosts_file")
+            self.assertEqual(hosts_big["status"], "unverified")
+            self.assertEqual(hosts_big["details"]["reason"], "too_large")
+
+    def test_telemetry_zero_or_false_values_and_boolean_semantics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+
+            # 1. Truthy spellings accepted for standard booleans; all 8/8 -> PASS
+            fx.write_settings(
+                extra_env={
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                    "DISABLE_TELEMETRY": "true",
+                    "DISABLE_ERROR_REPORTING": "yes",
+                    "DISABLE_AUTOUPDATER": "on",
+                    "DO_NOT_TRACK": "TRUE",
+                    "DISABLE_GROWTHBOOK": "yes",
+                    "CLAUDE_CODE_WITHHOLD_PRODUCT_EVENTS": "1",
+                    "DISABLE_FEEDBACK_COMMAND": "true",
+                }
+            )
+            res_truthy = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_truthy.returncode, 0, res_truthy.stdout)
+            tel_truthy = next(c for c in json.loads(res_truthy.stdout)["checks"] if c["id"] == "telemetry_env")
+            self.assertEqual(tel_truthy["status"], "pass")
+            self.assertEqual(tel_truthy["details"]["enabledCount"], 8)
+            self.assertEqual(tel_truthy["details"]["nonEmptyFalseLikeKeys"], [])
+            self.assertEqual(tel_truthy["details"]["booleanFalseLikeKeys"], [])
+
+            # 2. 0/false values on non-empty semantics keys still disable -> counted enabled, but WARN
+            fx.write_settings(
+                extra_env={
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "false",
+                    "DISABLE_TELEMETRY": "0",
+                    "DISABLE_ERROR_REPORTING": "NO",
+                    "DISABLE_AUTOUPDATER": "on",
+                    "DO_NOT_TRACK": "yes",
+                    "DISABLE_GROWTHBOOK": "TRUE",
+                    "CLAUDE_CODE_WITHHOLD_PRODUCT_EVENTS": "1",
+                    "DISABLE_FEEDBACK_COMMAND": "1",
+                }
+            )
+            res_nonempty = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_nonempty.returncode, 0, res_nonempty.stdout)
+            tel_nonempty = next(c for c in json.loads(res_nonempty.stdout)["checks"] if c["id"] == "telemetry_env")
+            self.assertEqual(tel_nonempty["status"], "warn")
+            self.assertEqual(tel_nonempty["details"]["enabledCount"], 8)
+            self.assertTrue(tel_nonempty["details"]["flags"]["DISABLE_TELEMETRY"])
+            self.assertTrue(tel_nonempty["details"]["flags"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"])
+            self.assertTrue(tel_nonempty["details"]["flags"]["DISABLE_ERROR_REPORTING"])
+            self.assertEqual(
+                tel_nonempty["details"]["nonEmptyFalseLikeKeys"],
+                ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING"],
+            )
+            self.assertEqual(tel_nonempty["details"]["booleanFalseLikeKeys"], [])
+            self.assertIn(
+                "DISABLE_TELEMETRY is set to 0, false, no, or off but still turns telemetry off; unset it to turn telemetry on",
+                tel_nonempty["summary"],
+            )
+            self.assertIn(
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is set to 0, false, no, or off but still turns nonessential traffic off",
+                tel_nonempty["summary"],
+            )
+            self.assertIn(
+                "DISABLE_ERROR_REPORTING is set to 0, false, no, or off but still turns error reporting off",
+                tel_nonempty["summary"],
+            )
+            self.assertNotIn("=0", tel_nonempty["summary"])
+            self.assertNotIn("=false", tel_nonempty["summary"])
+
+            # 3. 0/false values on standard booleans leave features on -> not counted, WARN
+            fx.write_settings(
+                extra_env={
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                    "DISABLE_TELEMETRY": "1",
+                    "DISABLE_ERROR_REPORTING": "1",
+                    "DISABLE_AUTOUPDATER": "false",
+                    "DO_NOT_TRACK": "0",
+                    "DISABLE_GROWTHBOOK": "no",
+                    "CLAUDE_CODE_WITHHOLD_PRODUCT_EVENTS": "1",
+                    "DISABLE_FEEDBACK_COMMAND": "off",
+                }
+            )
+            res_boolean = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_boolean.returncode, 0, res_boolean.stdout)
+            tel_boolean = next(c for c in json.loads(res_boolean.stdout)["checks"] if c["id"] == "telemetry_env")
+            self.assertEqual(tel_boolean["status"], "warn")
+            self.assertEqual(tel_boolean["details"]["enabledCount"], 4)
+            self.assertFalse(tel_boolean["details"]["flags"]["DO_NOT_TRACK"])
+            self.assertFalse(tel_boolean["details"]["flags"]["DISABLE_AUTOUPDATER"])
+            self.assertFalse(tel_boolean["details"]["flags"]["DISABLE_GROWTHBOOK"])
+            self.assertFalse(tel_boolean["details"]["flags"]["DISABLE_FEEDBACK_COMMAND"])
+            self.assertEqual(
+                tel_boolean["details"]["booleanFalseLikeKeys"],
+                ["DISABLE_AUTOUPDATER", "DO_NOT_TRACK", "DISABLE_GROWTHBOOK", "DISABLE_FEEDBACK_COMMAND"],
+            )
+            self.assertIn(
+                "DO_NOT_TRACK is set to 0, false, no, or off but leaves telemetry on; set it to 1 to opt out",
+                tel_boolean["summary"],
+            )
+            self.assertIn(
+                "DISABLE_AUTOUPDATER is set to 0, false, no, or off but leaves auto-updates on",
+                tel_boolean["summary"],
+            )
+            self.assertIn(
+                "DISABLE_GROWTHBOOK is set to 0, false, no, or off but leaves feature-flag fetching on",
+                tel_boolean["summary"],
+            )
+            self.assertIn(
+                "DISABLE_FEEDBACK_COMMAND is set to 0, false, no, or off but leaves /feedback on",
+                tel_boolean["summary"],
+            )
+            self.assertNotIn("=0", tel_boolean["summary"])
+            self.assertNotIn("=false", tel_boolean["summary"])
+
+            # 4. Arbitrary non-empty values on non-empty semantics keys count as effective, never echoed
+            secret_marker = "SECRET_NONEMPTY_TELEMETRY_VALUE_5544"
+            fx.write_settings(
+                extra_env={
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                    "DISABLE_TELEMETRY": secret_marker,
+                    "DISABLE_ERROR_REPORTING": "1",
+                    "DISABLE_AUTOUPDATER": "1",
+                    "DO_NOT_TRACK": "1",
+                    "DISABLE_GROWTHBOOK": "1",
+                    "CLAUDE_CODE_WITHHOLD_PRODUCT_EVENTS": "1",
+                    "DISABLE_FEEDBACK_COMMAND": "1",
+                }
+            )
+            res_secret = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_secret.returncode, 0, res_secret.stdout)
+            self.assertNotIn(secret_marker, res_secret.stdout + res_secret.stderr)
+            tel_secret = next(c for c in json.loads(res_secret.stdout)["checks"] if c["id"] == "telemetry_env")
+            self.assertEqual(tel_secret["status"], "pass")
+            self.assertTrue(tel_secret["details"]["flags"]["DISABLE_TELEMETRY"])
+
+            # 5. Empty/whitespace value turns non-empty semantics key off (missing)
+            fx.write_settings(
+                extra_env={
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                    "DISABLE_TELEMETRY": "   ",
+                    "DISABLE_ERROR_REPORTING": "1",
+                    "DISABLE_AUTOUPDATER": "1",
+                    "DO_NOT_TRACK": "1",
+                    "DISABLE_GROWTHBOOK": "1",
+                    "CLAUDE_CODE_WITHHOLD_PRODUCT_EVENTS": "1",
+                    "DISABLE_FEEDBACK_COMMAND": "1",
+                }
+            )
+            res_empty = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_empty.returncode, 0, res_empty.stdout)
+            tel_empty = next(c for c in json.loads(res_empty.stdout)["checks"] if c["id"] == "telemetry_env")
+            self.assertEqual(tel_empty["status"], "warn")
+            self.assertFalse(tel_empty["details"]["flags"]["DISABLE_TELEMETRY"])
+            self.assertEqual(tel_empty["details"]["enabledCount"], 7)
+            self.assertEqual(tel_empty["details"]["nonEmptyFalseLikeKeys"], [])
+
+            # 6. Non-string JSON values (true/false/1/0/null) are listed by key and warned, never echoed
+            fx.write_settings(
+                extra_env={
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": True,
+                    "DISABLE_TELEMETRY": 1,
+                    "DISABLE_ERROR_REPORTING": False,
+                    "DISABLE_AUTOUPDATER": 0,
+                    "DO_NOT_TRACK": None,
+                    "DISABLE_GROWTHBOOK": "1",
+                    "CLAUDE_CODE_WITHHOLD_PRODUCT_EVENTS": "1",
+                    "DISABLE_FEEDBACK_COMMAND": "1",
+                }
+            )
+            res_nonstring = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_nonstring.returncode, 0, res_nonstring.stdout)
+            tel_nonstring = next(c for c in json.loads(res_nonstring.stdout)["checks"] if c["id"] == "telemetry_env")
+            self.assertEqual(tel_nonstring["status"], "warn")
+            self.assertEqual(
+                tel_nonstring["details"]["nonStringKeys"],
+                [
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+                    "DISABLE_TELEMETRY",
+                    "DISABLE_ERROR_REPORTING",
+                    "DISABLE_AUTOUPDATER",
+                    "DO_NOT_TRACK",
+                ],
+            )
+            self.assertEqual(tel_nonstring["details"]["enabledCount"], 3)
+            for key in tel_nonstring["details"]["nonStringKeys"]:
+                self.assertFalse(tel_nonstring["details"]["flags"][key])
+                self.assertIn(f"{key} value is not a string; cannot determine whether it takes effect", tel_nonstring["summary"])
+            self.assertIn("DO_NOT_TRACK value is not a string; cannot determine whether it takes effect", tel_nonstring["summary"])
+            self.assertNotIn("None", tel_nonstring["summary"])
+
+    def test_anthropic_base_url_categories_and_sanitization(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+
+            # 1. Unset -> PASS
+            res_unset = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_unset.returncode, 0, res_unset.stdout)
+            base_unset = next(c for c in json.loads(res_unset.stdout)["checks"] if c["id"] == "anthropic_base_url")
+            self.assertEqual(base_unset["status"], "pass")
+            self.assertEqual(base_unset["details"]["domainCategory"], "unset")
+            self.assertFalse(base_unset["details"]["configured"])
+
+            # 2. Official Anthropic API host -> PASS
+            fx.write_settings(extra_env={"ANTHROPIC_BASE_URL": "https://api.anthropic.com/v1/"})
+            res_official = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_official.returncode, 0, res_official.stdout)
+            base_official = next(
+                c for c in json.loads(res_official.stdout)["checks"] if c["id"] == "anthropic_base_url"
+            )
+            self.assertEqual(base_official["status"], "pass")
+            self.assertEqual(base_official["details"]["domainCategory"], "official")
+            self.assertEqual(base_official["details"]["categoriesBySource"], {"settings_env": "official"})
+
+            # 2b. Valid official spellings preserved: :443, uppercase, trailing dot, outer whitespace, userinfo
+            for label, value in (
+                ("port-443", "https://api.anthropic.com:443/v1"),
+                ("uppercase", "HTTPS://API.ANTHROPIC.COM/v1"),
+                ("trailing-dot", "https://api.anthropic.com./v1"),
+                ("outer-whitespace", "  https://api.anthropic.com/v1  "),
+                ("userinfo", "https://user@api.anthropic.com/v1"),
+            ):
+                fx.write_settings(extra_env={"ANTHROPIC_BASE_URL": value})
+                res_valid = fx.run_audit("--offline", "--json")
+                self.assertEqual(res_valid.returncode, 0, f"{label}: {res_valid.stdout}")
+                base_valid = next(
+                    c for c in json.loads(res_valid.stdout)["checks"] if c["id"] == "anthropic_base_url"
+                )
+                self.assertEqual(base_valid["status"], "pass", label)
+                self.assertEqual(base_valid["details"]["domainCategory"], "official", label)
+                self.assertNotIn("api.anthropic.com", json.dumps(base_valid), label)
+
+            # 2c. Invalid ports, internal whitespace, backslashes, and control characters -> invalid, no leak
+            secret_invalid_segment = "SECRET_INVALID_BASEURL_SEGMENT_555"
+            invalid_urls = (
+                "https://api.anthropic.com:notaport/v1",
+                "https://api.anthropic.com:99999/v1",
+                "https://api.anthropic.com:65536/v1",
+                "https://api.anthropic.com:/v1",
+                "https://api.anthropic.com:0/v1",
+                "https://api.anthropic.com /v1",
+                "https://api.anthropic.com\u3000/v1",
+                "https://gateway.secret.example\\@api.anthropic.com/v1",
+                "https://api.anthropic.com\n/v1",
+                "https://api.anthropic.com\x00/v1",
+                "https://api.anthropic.com/\x07v1",
+                f"not a url {secret_invalid_segment}",
+            )
+            for url in invalid_urls:
+                fx.write_settings(extra_env={"ANTHROPIC_BASE_URL": url})
+                res_bad_url = fx.run_audit("--offline", "--json")
+                self.assertEqual(res_bad_url.returncode, 0, f"{url!r}: {res_bad_url.stdout}")
+                base_bad_url = next(
+                    c for c in json.loads(res_bad_url.stdout)["checks"] if c["id"] == "anthropic_base_url"
+                )
+                self.assertEqual(base_bad_url["status"], "warn", repr(url))
+                self.assertEqual(base_bad_url["details"]["domainCategory"], "invalid", repr(url))
+                self.assertIn("invalid or unsupported URL (value omitted)", base_bad_url["summary"])
+                blob = json.dumps(base_bad_url) + base_bad_url["summary"]
+                self.assertNotIn("api.anthropic.com", blob)
+                self.assertNotIn("gateway.secret.example", blob)
+            self.assertNotIn(secret_invalid_segment, res_bad_url.stdout + res_bad_url.stderr)
+
+            # Non-string settings value -> invalid, value not echoed
+            fx.write_settings(extra_env={"ANTHROPIC_BASE_URL": True})
+            res_nonstr_url = fx.run_audit("--offline", "--json")
+            base_nonstr_url = next(
+                c for c in json.loads(res_nonstr_url.stdout)["checks"] if c["id"] == "anthropic_base_url"
+            )
+            self.assertEqual(base_nonstr_url["status"], "warn")
+            self.assertEqual(base_nonstr_url["details"]["domainCategory"], "invalid")
+
+            # 3. Third-party URL with credentials and path -> WARN, category only, zero URL/host/credential leak
+            secret_user = "SECRET_BASEURL_USER_111"
+            secret_pass = "SECRET_BASEURL_PASS_222"
+            secret_host = "gateway.secret.example"
+            secret_token = "SECRET_BASEURL_TOKEN_333"
+            full_url = f"https://{secret_user}:{secret_pass}@{secret_host}/v1?token={secret_token}"
+            fx.write_settings(extra_env={"ANTHROPIC_BASE_URL": full_url})
+            res_third = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_third.returncode, 0, res_third.stdout)
+            base_third = next(c for c in json.loads(res_third.stdout)["checks"] if c["id"] == "anthropic_base_url")
+            self.assertEqual(base_third["status"], "warn")
+            self.assertEqual(base_third["details"]["domainCategory"], "third_party")
+            self.assertFalse(base_third["details"]["fullUrlEmitted"])
+            check_blob = json.dumps(base_third)
+            for forbidden in (secret_user, secret_pass, secret_host, secret_token, full_url):
+                self.assertNotIn(forbidden, check_blob)
+                self.assertNotIn(forbidden, res_third.stdout + res_third.stderr)
+            self.assertIn("full URL omitted", base_third["summary"])
+
+            # 4. Loopback endpoint -> WARN, category loopback, hostname omitted
+            fx.write_settings(extra_env={"ANTHROPIC_BASE_URL": "http://127.0.0.1:8080/v1"})
+            res_loopback = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_loopback.returncode, 0, res_loopback.stdout)
+            base_loopback = next(
+                c for c in json.loads(res_loopback.stdout)["checks"] if c["id"] == "anthropic_base_url"
+            )
+            self.assertEqual(base_loopback["status"], "warn")
+            self.assertEqual(base_loopback["details"]["domainCategory"], "loopback")
+            self.assertNotIn("127.0.0.1", json.dumps(base_loopback))
+
+            # 5. Invalid URL value -> WARN, raw value omitted
+            secret_invalid = "SECRET_INVALID_BASEURL_444"
+            fx.write_settings(extra_env={"ANTHROPIC_BASE_URL": f"not a url {secret_invalid}"})
+            res_invalid = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_invalid.returncode, 0, res_invalid.stdout)
+            base_invalid = next(
+                c for c in json.loads(res_invalid.stdout)["checks"] if c["id"] == "anthropic_base_url"
+            )
+            self.assertEqual(base_invalid["status"], "warn")
+            self.assertEqual(base_invalid["details"]["domainCategory"], "invalid")
+            self.assertNotIn(secret_invalid, res_invalid.stdout + res_invalid.stderr)
+
+            # 6. Shell environment ANTHROPIC_BASE_URL is also checked; hostname never echoed
+            fx.write_settings()
+            env_host = "env-gateway.secret.example"
+            res_env = fx.run_audit(
+                "--offline",
+                "--json",
+                extra_env={"ANTHROPIC_BASE_URL": f"https://{env_host}/v1"},
+            )
+            self.assertEqual(res_env.returncode, 0, res_env.stdout)
+            base_env = next(c for c in json.loads(res_env.stdout)["checks"] if c["id"] == "anthropic_base_url")
+            self.assertEqual(base_env["status"], "warn")
+            self.assertEqual(base_env["details"]["domainCategory"], "third_party")
+            self.assertEqual(base_env["details"]["categoriesBySource"], {"process_env": "third_party"})
+            self.assertNotIn(env_host, json.dumps(base_env))
+
+            # 7a. settings and shell conflict (settings official, shell third-party) -> WARN with both categories and precedence
+            conflict_host = "conflict-gateway.secret.example"
+            fx.write_settings(extra_env={"ANTHROPIC_BASE_URL": "https://api.anthropic.com/v1"})
+            res_conflict_a = fx.run_audit(
+                "--offline",
+                "--json",
+                extra_env={"ANTHROPIC_BASE_URL": f"https://{conflict_host}/v1"},
+            )
+            self.assertEqual(res_conflict_a.returncode, 0, res_conflict_a.stdout)
+            base_conflict_a = next(
+                c for c in json.loads(res_conflict_a.stdout)["checks"] if c["id"] == "anthropic_base_url"
+            )
+            self.assertEqual(base_conflict_a["status"], "warn")
+            self.assertEqual(
+                base_conflict_a["details"]["categoriesBySource"],
+                {"settings_env": "official", "process_env": "third_party"},
+            )
+            self.assertEqual(base_conflict_a["details"]["effectiveSource"], "settings_env")
+            self.assertEqual(base_conflict_a["details"]["effectiveCategory"], "official")
+            self.assertTrue(base_conflict_a["details"]["sourcesDiffer"])
+            self.assertIn("settings env is official", base_conflict_a["summary"])
+            self.assertIn("shell environment is third-party", base_conflict_a["summary"])
+            self.assertIn("settings env overrides shell exports for CLI sessions", base_conflict_a["summary"])
+            self.assertIn("Claude Desktop launch environment takes precedence", base_conflict_a["summary"])
+            self.assertIn("a non-official source is present", base_conflict_a["summary"])
+            self.assertNotIn(conflict_host, res_conflict_a.stdout + res_conflict_a.stderr)
+
+            # 7b. settings and shell conflict (settings third-party, shell official) -> WARN with both categories
+            fx.write_settings(extra_env={"ANTHROPIC_BASE_URL": f"https://{conflict_host}/v1"})
+            res_conflict_b = fx.run_audit(
+                "--offline",
+                "--json",
+                extra_env={"ANTHROPIC_BASE_URL": "https://api.anthropic.com/v1"},
+            )
+            self.assertEqual(res_conflict_b.returncode, 0, res_conflict_b.stdout)
+            base_conflict_b = next(
+                c for c in json.loads(res_conflict_b.stdout)["checks"] if c["id"] == "anthropic_base_url"
+            )
+            self.assertEqual(base_conflict_b["status"], "warn")
+            self.assertEqual(
+                base_conflict_b["details"]["categoriesBySource"],
+                {"settings_env": "third_party", "process_env": "official"},
+            )
+            self.assertEqual(base_conflict_b["details"]["effectiveSource"], "settings_env")
+            self.assertEqual(base_conflict_b["details"]["effectiveCategory"], "third_party")
+            self.assertTrue(base_conflict_b["details"]["sourcesDiffer"])
+            self.assertIn("settings env is third-party", base_conflict_b["summary"])
+            self.assertIn("shell environment is official", base_conflict_b["summary"])
+            self.assertIn("settings env overrides shell exports for CLI sessions", base_conflict_b["summary"])
+            self.assertIn("Claude Desktop launch environment takes precedence", base_conflict_b["summary"])
+            self.assertNotIn(conflict_host, res_conflict_b.stdout + res_conflict_b.stderr)
+
+            # 7c. settings explicit empty string cancels the shell export per official docs
+            fx.write_settings(extra_env={"ANTHROPIC_BASE_URL": ""})
+            res_empty_setting = fx.run_audit("--offline", "--json")
+            base_empty_setting = next(
+                c for c in json.loads(res_empty_setting.stdout)["checks"] if c["id"] == "anthropic_base_url"
+            )
+            self.assertEqual(base_empty_setting["status"], "pass")
+            self.assertEqual(base_empty_setting["details"]["effectiveCategory"], "unset")
+            self.assertIn("explicitly empty in settings env", base_empty_setting["summary"])
+
+            res_empty_with_official = fx.run_audit(
+                "--offline",
+                "--json",
+                extra_env={"ANTHROPIC_BASE_URL": "https://api.anthropic.com/v1"},
+            )
+            base_empty_official = next(
+                c for c in json.loads(res_empty_with_official.stdout)["checks"] if c["id"] == "anthropic_base_url"
+            )
+            self.assertEqual(base_empty_official["status"], "pass")
+            self.assertEqual(base_empty_official["details"]["effectiveCategory"], "unset")
+            self.assertTrue(base_empty_official["details"]["sourcesDiffer"])
+            self.assertTrue(base_empty_official["details"]["settingsEmptyCancelsShell"])
+            self.assertIn("explicit empty string", base_empty_official["summary"])
+            self.assertIn("cancels the shell export", base_empty_official["summary"])
+            self.assertIn("shell environment is official", base_empty_official["summary"])
+            self.assertIn("settings env overrides shell exports for CLI sessions", base_empty_official["summary"])
+
+            res_empty_with_third = fx.run_audit(
+                "--offline",
+                "--json",
+                extra_env={"ANTHROPIC_BASE_URL": f"https://{conflict_host}/v1"},
+            )
+            base_empty_third = next(
+                c for c in json.loads(res_empty_with_third.stdout)["checks"] if c["id"] == "anthropic_base_url"
+            )
+            self.assertEqual(base_empty_third["status"], "warn")
+            self.assertEqual(base_empty_third["details"]["effectiveCategory"], "unset")
+            self.assertEqual(base_empty_third["details"]["domainCategory"], "third_party")
+            self.assertIn("cancels the shell export", base_empty_third["summary"])
+            self.assertIn("a non-official source is present", base_empty_third["summary"])
+            self.assertNotIn(conflict_host, res_empty_with_third.stdout + res_empty_with_third.stderr)
+
+            # 7d. Missing settings file while shell ANTHROPIC_BASE_URL is set -> WARN (settings not verified)
+            fx.settings_path.unlink()
+            res_missing_shell = fx.run_audit(
+                "--offline",
+                "--json",
+                extra_env={"ANTHROPIC_BASE_URL": "https://api.anthropic.com/v1"},
+            )
+            self.assertEqual(res_missing_shell.returncode, 1, res_missing_shell.stdout)
+            base_missing_shell = next(
+                c for c in json.loads(res_missing_shell.stdout)["checks"] if c["id"] == "anthropic_base_url"
+            )
+            self.assertEqual(base_missing_shell["status"], "warn")
+            self.assertTrue(base_missing_shell["details"]["settingsUnverified"])
+            self.assertEqual(base_missing_shell["details"]["categoriesBySource"], {"process_env": "official"})
+            self.assertIn("could not be read", base_missing_shell["summary"])
+            self.assertIn("could not be verified", base_missing_shell["summary"])
+
+            # 7e. Missing settings file and unset shell env -> WARN (cannot verify), settings check fails
+            res_missing = fx.run_audit("--offline", "--json")
+            self.assertEqual(res_missing.returncode, 1, res_missing.stdout)
+            base_missing = next(
+                c for c in json.loads(res_missing.stdout)["checks"] if c["id"] == "anthropic_base_url"
+            )
+            self.assertEqual(base_missing["status"], "warn")
+            self.assertFalse(base_missing["details"]["settingsAvailable"])
+            self.assertFalse(base_missing["details"]["configured"])
 
     def test_shadowrocket_iphone_companion_template(self):
         conf_path = TEMPLATES_DIR / "shadowrocket-iphone.conf"

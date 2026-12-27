@@ -78,6 +78,8 @@ macOS 上只有一套四层设计。你只需选一个代理客户端，防火�
 
 有些规则匹配的是验证、客服和遥测域名，其他应用也会用到，例如 `challenges.cloudflare.com`、`statsig.com` 和 `intercom.io`。所有应用发往这些域名的 UDP 都会被拒绝。用 FlClash 时，发往这些域名的 TCP 也会走 Claude 线路，线路被阻断时同样连不上。完整域名见两份指南。
 
+网络层控制 Claude 连接到哪里，而不是 Claude 在允许的请求里发送什么：提示词、文件、账号与设备标识、工作目录、Git 上下文和遥测仍可能经由代理发出。`includeGitInstructions` 可以从模型请求中移除 Git 指令和 Git 状态快照。网络层能防什么、不能防什么见[架构指南](skills/claude-ip-shield/references/architecture-and-layers.md#network-layer-boundary)，各项审计检查见[校验清单](skills/claude-ip-shield/references/verification-and-false-positives.md)。
+
 <table>
 <tr>
 <td width="46%" valign="middle">
@@ -208,16 +210,18 @@ claude-ip-shield audit (client=clash-party, reason=clash_party_app_present, port
   [PASS      ] software: All core applications detected (client=clash-party, reason=clash_party_app_present)
   [PASS      ] listener: Dedicated loopback listener active on 127.0.0.1:17896
   [PASS      ] settings: All 4 proxy keys pinned to loopback port 17896 with safe IPv4/IPv6 loopback NO_PROXY
+  [PASS      ] hosts_file: Hosts file has no Claude-related domain rewrites (2 hostname entries scanned)
   [PASS      ] lulu_preferences: LuLu active passive mode verified (disabled=false, passiveMode=true, action=0, rules=0, allowLocalHost=false, useAllowList=false)
   [UNVERIFIED] lulu_rules: LuLu rules plist requires root to read; verify the 5 Anthropic Q6L2SF6YDW rules and 2 block-only directory fallbacks in LuLu UI
   [SKIP      ] pac: Skipped live PAC check in --offline mode (pass --pac-file to audit a local PAC file)
   [SKIP      ] claude_desktop_log: Claude Desktop main.log not found; skipped log health check
   [PASS      ] telemetry_env: All 8/8 recommended privacy/telemetry env flags enabled in settings.json
+  [PASS      ] anthropic_base_url: ANTHROPIC_BASE_URL not set in settings env or shell environment
   [PASS      ] stale_versions: No stale Claude Code binaries found in versions directory
   [SKIP      ] probe_claude_trace: Skipped in --offline mode
   [SKIP      ] probe_anthropic_api: Skipped in --offline mode
   [SKIP      ] probe_siftscience: Skipped in --offline mode
-Overall: UNVERIFIED (pass=6 warn=0 unverified=1 fail=0 skip=5)
+Overall: UNVERIFIED (pass=8 warn=0 unverified=1 fail=0 skip=5)
 ```
 
 传入 `--json` 可输出紧凑结构化 JSON（`schemaVersion: 1`，含 `client` 与 `clientReason`）。退出码：`0` 通过、`1` 失败、`2` 参数错误、`3` 待人工核验。
@@ -275,7 +279,7 @@ Overall: UNVERIFIED (pass=6 warn=0 unverified=1 fail=0 skip=5)
 <details>
 <summary>安全护栏、诊断细节与 <code>claude remote-control</code></summary>
 
-所有流程都从只读 `audit_claude_ip.sh` 开始，写前先备份并征得确认；LuLu 的系统扩展始终由人工批准。Clash Party 的 `mihomo` 以 `root` 运行，非 root `lsof` 看不到 `17896`，请改用 `netstat -an -p tcp | grep 17896`。需要用 `claude remote-control` 时请保持遥测开启（设置 `DISABLE_TELEMETRY`、`DO_NOT_TRACK` 或 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` 时它会拒绝启动）。详见 [SAFETY.zh.md](SAFETY.zh.md)。
+所有流程都从只读 `audit_claude_ip.sh` 开始，写前先备份并征得确认；LuLu 的系统扩展始终由人工批准。Clash Party 的 `mihomo` 以 `root` 运行，非 root `lsof` 看不到 `17896`，请改用 `netstat -an -p tcp | grep 17896`。需要用 `claude remote-control` 时，关闭非必要流量或功能开关的变量（`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`、`CLAUDE_CODE_DISABLE_FEATURE_FLAGS`、`DISABLE_GROWTHBOOK`）以及非 Anthropic 的 `ANTHROPIC_BASE_URL` 会让它不可用；`DISABLE_TELEMETRY`/`DO_NOT_TRACK` 的版本与 Trusted Devices 条件见 [remote-control 说明](skills/claude-ip-shield/references/architecture-and-layers.md#claude-remote-control-trade-off)。详见 [SAFETY.zh.md](SAFETY.zh.md)。
 
 </details>
 
