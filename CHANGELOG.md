@@ -4,12 +4,14 @@ All notable changes to `Claude-Gargantua` (formerly `claude-ip-shield`) are docu
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-27
+
 ### Added
 
 - Added a read-only `hosts_file` check to `audit_claude_ip.sh` (`--hosts-file` / `AUDIT_HOSTS_FILE`, default `/etc/hosts`): rewrites of core domains (`claude.ai`, `claude.com`, `anthropic.com`) or their subdomains fail because they can change connection targets, related Claude/telemetry domain rewrites warn, a missing or unreadable hosts file reports `unverified` instead of passing, and lines whose first column is not a valid IPv4 or IPv6 address (IPv6 may include `%scope`) are ignored.
 - Extended `telemetry_env` with warnings for `0`/`false` telemetry flag values (no values echoed) and added `anthropic_base_url`, which reports only the domain category when `ANTHROPIC_BASE_URL` targets a third-party or loopback endpoint and omits the full URL.
 - Documented the network-layer protection boundary (what proxy, DNS, and firewall layers can and cannot protect), the `includeGitInstructions` setting and `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS` environment variable, and Claude Code `v2.1.358` telemetry behavior across README, SAFETY, and skill references.
-- Unified Clash Party and FlClash into a single four-layer macOS design (`Layer 1`: choose Clash Party or FlClash on `127.0.0.1:17896`; `Layer 2`: identical 6 `~/.claude/settings.json` keys; `Layer 3`: LuLu passive mode or `pf`; `Layer 4`: read-only audit with `--client auto|clash-party|flclash`), including the FlClash implementation (`skills/claude-ip-shield/flclash/`, `references/flclash.md`, `tests/test_flclash.py`, contributed by `@lucasmen9527` in PR #10 and not tested on real hardware by the maintainer), expanded `flclash-relay.js` to match all 6 process/path rules and 14 domain suffixes (omitting STUN port rules because the relay has `udp: false`) with an offline parity test, and updated the public-release manifest to 60 files. Public CI with pinned `mihomo` `v1.19.34`, `FLCLASH_LIVE_PORT_TESTS=1`, and explicit required-test-ID verification runs these tests on Ubuntu and macOS.
+- Unified Clash Party and FlClash into a single four-layer macOS design (`Layer 1`: choose Clash Party or FlClash on `127.0.0.1:17896`; `Layer 2`: identical 6 `~/.claude/settings.json` keys; `Layer 3`: LuLu passive mode or `pf`; `Layer 4`: read-only audit with `--client auto|clash-party|flclash`), including the FlClash implementation (`skills/claude-ip-shield/flclash/`, `references/flclash.md`, `tests/test_flclash.py`, contributed by `@lucasmen9527` in PR #10 and not tested on real hardware by the maintainer), expanded `flclash-relay.js` to match all 6 process/path rules and 14 domain suffixes (omitting STUN port rules because the relay has `udp: false`) with an offline parity test, and registered `.github/release-notes/v1.4.0.md` in the Option B public-release manifest (61 files total). Public CI with pinned `mihomo` `v1.19.34`, `FLCLASH_LIVE_PORT_TESTS=1`, and explicit required-test-ID verification runs these tests on Ubuntu and macOS.
 
 ### Fixed
 
