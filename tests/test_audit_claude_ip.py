@@ -212,6 +212,7 @@ class AuditFixtureEnv:
 
         self.claude_log_path = tmp_dir / "claude-main.log"
         self.claude_versions_dir = tmp_dir / "claude-versions"
+        self.flclash_core_plist_path = tmp_dir / "LaunchAgents" / "local.claude-egress.core.plist"
 
         self.netstat_stub = self.bin_dir / "netstat-stub"
         self.set_listener_state(listening=True, style=netstat_style)
@@ -336,6 +337,7 @@ else:
         merged["AUDIT_NETSTAT_CMD"] = str(self.netstat_stub)
         merged["AUDIT_CURL_CMD"] = str(self.curl_stub)
         merged["AUDIT_SCUTIL_CMD"] = str(self.scutil_stub)
+        merged["AUDIT_FLCLASH_CORE_PLIST"] = str(self.flclash_core_plist_path)
         if extra_env:
             merged.update(extra_env)
         return merged
@@ -800,8 +802,41 @@ class TestAuditClaudeIp(unittest.TestCase):
                 sections[current_key].append(stripped[2:].strip())
 
         merged_rules = sections["+rules"] + ["MATCH,DefaultProxy"]
-        self.assertEqual(merged_rules[0], "AND,((PROCESS-NAME,Claude),(NETWORK,UDP),(DST-PORT,443)),REJECT")
+        yaml_group_rules = [r for r in sections["+rules"] if r.endswith(",<YOUR_CLAUDE_FAIL_CLOSED_GROUP>")]
+        yaml_udp_rules = [r for r in sections["+rules"] if r.startswith("AND,((NETWORK,UDP),(") and r.endswith(")),REJECT")]
+        expected_matchers = [
+            "PROCESS-NAME,Claude",
+            "PROCESS-NAME,Claude Helper",
+            "PROCESS-NAME,Aibo",
+            "PROCESS-NAME,claude",
+            "PROCESS-NAME,claude.exe",
+            "PROCESS-PATH-REGEX,.*/Claude/claude-code/.*",
+            "DOMAIN-SUFFIX,anthropic.com",
+            "DOMAIN-SUFFIX,claude.ai",
+            "DOMAIN-SUFFIX,claude.com",
+            "DOMAIN-SUFFIX,claudeusercontent.com",
+            "DOMAIN-SUFFIX,claudemcpclient.com",
+            "DOMAIN-SUFFIX,claudemcpcontent.com",
+            "DOMAIN-SUFFIX,challenges.cloudflare.com",
+            "DOMAIN-SUFFIX,arkoselabs.com",
+            "DOMAIN-SUFFIX,datadoghq.com",
+            "DOMAIN-SUFFIX,statsig.com",
+            "DOMAIN-SUFFIX,statsigapi.net",
+            "DOMAIN-SUFFIX,growthbook.io",
+            "DOMAIN-SUFFIX,intercom.io",
+            "DOMAIN-SUFFIX,intercom.com",
+        ]
+        self.assertEqual(merged_rules[0], "AND,((NETWORK,UDP),(PROCESS-NAME,Claude)),REJECT")
         self.assertEqual(merged_rules[-1], "MATCH,DefaultProxy")
+        first_group_idx = next(i for i, r in enumerate(sections["+rules"]) if r.endswith(",<YOUR_CLAUDE_FAIL_CLOSED_GROUP>"))
+        self.assertEqual(len(yaml_udp_rules), len(expected_matchers))
+        for matcher in expected_matchers:
+            udp_rule = f"AND,((NETWORK,UDP),({matcher})),REJECT"
+            self.assertIn(udp_rule, sections["+rules"])
+            self.assertLess(sections["+rules"].index(udp_rule), first_group_idx)
+        for port_rule in ("DST-PORT,3478", "DST-PORT,19302"):
+            self.assertNotIn(f"AND,((NETWORK,UDP),({port_rule})),REJECT", sections["+rules"])
+        self.assertEqual(len(yaml_group_rules), len(expected_matchers) + 2)
         for extra_domain in (
             "challenges.cloudflare.com",
             "arkoselabs.com",
@@ -867,6 +902,43 @@ const twice = main(once, {{ group: 'Claude-Shield', proxies: ['NodeA', 'DIRECT',
 assert.deepStrictEqual(twice, once);
 assert.strictEqual(twice.listeners.find(l => l.name === 'claude-only').port, CLAUDE_PORT);
 assert.deepStrictEqual(twice['proxy-groups'].find(g => g.name === 'Claude-Shield').proxies, ['NodeA', 'NodeB', 'REJECT']);
+
+// JS template rejects UDP for every matched process and domain before any group rule
+const jsTopRules = once.rules.slice(0, once.rules.length - 1);
+const jsGroupIdx = jsTopRules.findIndex(r => r.endsWith(',Claude-Shield'));
+assert.ok(jsGroupIdx > 0, 'expected UDP reject rules before first group rule');
+const expectedMatchers = {json.dumps([
+    "PROCESS-NAME,Claude",
+    "PROCESS-NAME,Claude Helper",
+    "PROCESS-NAME,Aibo",
+    "PROCESS-NAME,claude",
+    "PROCESS-NAME,claude.exe",
+    "PROCESS-PATH-REGEX,.*/Claude/claude-code/.*",
+    "DOMAIN-SUFFIX,anthropic.com",
+    "DOMAIN-SUFFIX,claude.ai",
+    "DOMAIN-SUFFIX,claude.com",
+    "DOMAIN-SUFFIX,claudeusercontent.com",
+    "DOMAIN-SUFFIX,claudemcpclient.com",
+    "DOMAIN-SUFFIX,claudemcpcontent.com",
+    "DOMAIN-SUFFIX,challenges.cloudflare.com",
+    "DOMAIN-SUFFIX,arkoselabs.com",
+    "DOMAIN-SUFFIX,datadoghq.com",
+    "DOMAIN-SUFFIX,statsig.com",
+    "DOMAIN-SUFFIX,statsigapi.net",
+    "DOMAIN-SUFFIX,growthbook.io",
+    "DOMAIN-SUFFIX,intercom.io",
+    "DOMAIN-SUFFIX,intercom.com",
+])};
+for (const m of expectedMatchers) {{
+  const udpRule = `AND,((NETWORK,UDP),(${{m}})),REJECT`;
+  const idx = jsTopRules.indexOf(udpRule);
+  assert.ok(idx >= 0 && idx < jsGroupIdx, `missing or misordered UDP reject rule: ${{udpRule}}`);
+  assert.ok(jsTopRules.includes(`${{m}},Claude-Shield`), `missing group rule for ${{m}}`);
+}}
+assert.ok(!jsTopRules.some(r => r.includes('DST-PORT,3478') && r.endsWith(',REJECT')));
+assert.ok(!jsTopRules.some(r => r.includes('DST-PORT,19302') && r.endsWith(',REJECT')));
+const expectedYamlRules = {json.dumps([r.replace("<YOUR_CLAUDE_FAIL_CLOSED_GROUP>", "Claude-Shield") for r in sections["+rules"]])};
+assert.deepStrictEqual(jsTopRules, expectedYamlRules, 'JS and YAML top rules must match');
 """
         run_js = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, check=False)
         self.assertEqual(run_js.returncode, 0, run_js.stderr)
@@ -1260,6 +1332,370 @@ assert.strictEqual(fn('https://example.com/', 'example.com'), 'PROXY 127.0.0.1:7
                 stale_name.search(text),
                 f"Stale pre-rebrand identifier in public file {path.relative_to(REPO_ROOT)}",
             )
+
+    def test_matcher_parity_across_js_yaml_and_flclash_relay(self):
+        """JS template, YAML template, and flclash-relay.js must share the same Claude matchers with UDP reject first."""
+        js_path = TEMPLATES_DIR / "clash-party-override.js"
+        yaml_path = TEMPLATES_DIR / "clash-party-override.yaml"
+        relay_path = SKILL_ROOT / "flclash" / "flclash-relay.js"
+
+        # 1. JS template matchers
+        js_code = f"""
+const {{ main }} = require({json.dumps(str(js_path))});
+const out = main(
+  {{ proxies: [{{ name: 'NodeA' }}], rules: ['MATCH,NodeA'] }},
+  {{ group: 'Claude-Shield', proxies: ['NodeA'] }}
+);
+process.stdout.write(JSON.stringify(out.rules.slice(0, -1)));
+"""
+        js_rules = json.loads(subprocess.run(["node", "-e", js_code], capture_output=True, text=True, check=True).stdout)
+
+        # 2. YAML template matchers
+        yaml_rules = []
+        in_rules = False
+        for line in yaml_path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped.startswith("+"):
+                in_rules = stripped == "+rules:"
+                continue
+            if in_rules and stripped.startswith("- "):
+                yaml_rules.append(stripped[2:].strip().replace("<YOUR_CLAUDE_FAIL_CLOSED_GROUP>", "Claude-Shield"))
+
+        # 3. Pure flclash-relay.js main() output on synthetic config
+        relay_code = f"""
+const {{ main }} = require({json.dumps(str(relay_path))});
+const out = main({{ proxies: [{{ name: 'Daily' }}], 'proxy-groups': [], rules: ['MATCH,Daily'] }});
+process.stdout.write(JSON.stringify(out.rules.slice(0, -1)));
+"""
+        relay_rules = json.loads(subprocess.run(["node", "-e", relay_code], capture_output=True, text=True, check=True).stdout)
+
+        def split_rules(rules, target_suffix):
+            udp_matchers = []
+            route_matchers = []
+            first_route = None
+            for idx, r in enumerate(rules):
+                if r.startswith("AND,((NETWORK,UDP),(") and r.endswith(")),REJECT"):
+                    m = r[len("AND,((NETWORK,UDP),("):-len(")),REJECT")]
+                    udp_matchers.append(m)
+                    if first_route is not None:
+                        self.fail(f"UDP reject rule after routing rule: {r}")
+                elif r.endswith(target_suffix):
+                    if first_route is None:
+                        first_route = idx
+                    route_matchers.append(r[:-len(target_suffix)])
+                elif r.endswith(target_suffix + ",no-resolve"):
+                    if first_route is None:
+                        first_route = idx
+                    route_matchers.append(r[:-len(target_suffix + ",no-resolve")] + ",no-resolve")
+                else:
+                    self.fail(f"Unexpected rule: {r}")
+            return udp_matchers, route_matchers
+
+        js_udp, js_route = split_rules(js_rules, ",Claude-Shield")
+        yaml_udp, yaml_route = split_rules(yaml_rules, ",Claude-Shield")
+        relay_udp, relay_route = split_rules(relay_rules, ",claude-relay")
+
+        self.assertEqual(js_udp, yaml_udp)
+        self.assertEqual(js_route, yaml_route)
+
+        # Strip STUN ports from JS/YAML (intentionally omitted in relay because relay outbound has udp: false)
+        expected_non_stun = [m for m in js_route if m not in ("DST-PORT,3478", "DST-PORT,19302")]
+        expected_cidrs = [
+            "IP-CIDR,160.79.104.0/23,no-resolve",
+            "IP-CIDR,153.61.224.0/22,no-resolve",
+            "IP-CIDR6,2607:6bc0::/48,no-resolve",
+        ]
+        self.assertEqual(relay_udp, expected_non_stun + expected_cidrs)
+        self.assertEqual(relay_route, expected_non_stun + expected_cidrs)
+        self.assertNotIn("DST-PORT,3478", relay_route)
+        self.assertNotIn("DST-PORT,19302", relay_route)
+
+    def test_client_selection_and_flclash_audit_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fx = AuditFixtureEnv(base)
+
+            def checks_by_id(res):
+                data = json.loads(res.stdout)
+                return data, {c["id"]: c for c in data["checks"]}
+
+            # 1. Invalid --client exits 2
+            self.assertEqual(fx.run_audit("--client", "bogus", "--offline", "--json").returncode, 2)
+
+            # 2. Both apps installed, no core plist -> auto selects clash-party
+            (fx.apps_dir / "FlClash.app").mkdir()
+            data, cmap = checks_by_id(fx.run_audit("--offline", "--json"))
+            self.assertEqual((data["client"], data["clientReason"]), ("clash-party", "clash_party_app_present"))
+            self.assertEqual(cmap["software"]["status"], "pass")
+            self.assertNotIn("flclash_runtime", cmap)
+
+            # 3. Core plist present (even alongside Clash Party.app) -> auto selects flclash
+            fx.flclash_core_plist_path.parent.mkdir(parents=True, exist_ok=True)
+            fx.flclash_core_plist_path.write_text("stub", encoding="utf-8")
+            res_strict_lulu = fx.run_audit("--offline", "--json")
+            data, cmap = checks_by_id(res_strict_lulu)
+            self.assertEqual((data["client"], data["clientReason"]), ("flclash", "flclash_core_plist_present"))
+            self.assertEqual(cmap["pac"]["status"], "skip")
+            self.assertEqual(cmap["flclash_runtime"]["status"], "unverified")
+            # Default fixture has strict Clash Party Desktop *:* block rules -> MUST fail for FlClash!
+            self.assertEqual(cmap["lulu_rules"]["status"], "fail")
+            self.assertEqual(res_strict_lulu.returncode, 1)
+
+            # 4. Explicit --client clash-party overrides core plist
+            data, cmap = checks_by_id(fx.run_audit("--client", "clash-party", "--offline", "--json"))
+            self.assertEqual((data["client"], data["clientReason"]), ("clash-party", "explicit_flag"))
+            self.assertNotIn("flclash_runtime", cmap)
+
+            # 5. FlClash only + no LuLu -> software passes, LuLu skips, PAC skips, overall UNVERIFIED (exit 3)
+            fx.flclash_core_plist_path.unlink()
+            import shutil as _shutil
+            _shutil.rmtree(fx.apps_dir / "Clash Party.app")
+            _shutil.rmtree(fx.apps_dir / "LuLu.app")
+            res_fl = fx.run_audit(
+                "--offline", "--json",
+                lulu_plist_override=fx.root / "no-lulu.plist",
+                lulu_rules_override=fx.root / "no-rules.plist",
+            )
+            data, cmap = checks_by_id(res_fl)
+            self.assertEqual((data["client"], data["clientReason"]), ("flclash", "flclash_app_present"))
+            self.assertEqual(cmap["software"]["status"], "pass")
+            self.assertEqual(cmap["lulu_preferences"]["status"], "skip")
+            self.assertEqual(cmap["lulu_rules"]["status"], "skip")
+            self.assertEqual(cmap["pac"]["status"], "skip")
+            self.assertEqual(cmap["flclash_runtime"]["status"], "unverified")
+            self.assertEqual(data["overall"], "unverified")
+            self.assertEqual(res_fl.returncode, 3)
+
+            # 6. FlClash + LuLu installed with disabled=True -> lulu_rules skips, overall UNVERIFIED (exit 3)
+            (fx.apps_dir / "LuLu.app").mkdir()
+            fx.write_lulu_plist(disabled=True)
+            res_dis = fx.run_audit("--client", "flclash", "--offline", "--json")
+            data, cmap = checks_by_id(res_dis)
+            self.assertEqual(cmap["lulu_preferences"]["status"], "pass")
+            self.assertEqual(cmap["lulu_rules"]["status"], "skip")
+            self.assertEqual(data["overall"], "unverified")
+            self.assertEqual(res_dis.returncode, 3)
+
+            # 7. FlClash + LuLu enabled with non-blocking rules (no Desktop *:* block) -> lulu_rules passes, overall UNVERIFIED
+            fx.write_lulu_plist(disabled=False)
+            fx.write_lulu_rules([{
+                "key": dev_id_key("ShipIt"),
+                "signatureIdentifier": "ShipIt",
+                "signatureAuthorities": [ANTHROPIC_LEAF_AUTHORITY],
+                "endpointAddr": "*",
+                "endpointPort": "*",
+                "action": "block",
+            }])
+            res_ok = fx.run_audit("--client", "flclash", "--offline", "--json")
+            data, cmap = checks_by_id(res_ok)
+            self.assertEqual(cmap["lulu_rules"]["status"], "pass")
+            self.assertEqual(data["overall"], "unverified")
+            self.assertEqual(res_ok.returncode, 3)
+
+            # 8. FlClash + LuLu enabled with unreadable rules -> lulu_rules unverified
+            if hasattr(os, "geteuid") and os.geteuid() != 0:
+                fx.lulu_rules_path.chmod(0)
+                try:
+                    res_unr = fx.run_audit("--client", "flclash", "--offline", "--json")
+                    _, cmap = checks_by_id(res_unr)
+                    self.assertEqual(cmap["lulu_rules"]["status"], "unverified")
+                    self.assertEqual(res_unr.returncode, 3)
+                finally:
+                    fx.lulu_rules_path.chmod(0o600)
+
+            # 8b. FlClash + LuLu IPv4+IPv6 full-range block -> fail
+            fx.write_lulu_rules([
+                {
+                    "key": dev_id_key("com.anthropic.claudefordesktop"),
+                    "signatureIdentifier": "com.anthropic.claudefordesktop",
+                    "signatureAuthorities": [ANTHROPIC_LEAF_AUTHORITY],
+                    "endpointAddr": "0.0.0.0/0",
+                    "endpointPort": "*",
+                    "action": "block",
+                },
+                {
+                    "key": dev_id_key("com.anthropic.claudefordesktop"),
+                    "signatureIdentifier": "com.anthropic.claudefordesktop",
+                    "signatureAuthorities": [ANTHROPIC_LEAF_AUTHORITY],
+                    "endpointAddr": "::/0",
+                    "endpointPort": "*",
+                    "action": "block",
+                },
+            ])
+            res_cidr = fx.run_audit("--client", "flclash", "--offline", "--json")
+            _, cmap = checks_by_id(res_cidr)
+            self.assertEqual(cmap["lulu_rules"]["status"], "fail")
+            self.assertEqual(res_cidr.returncode, 1)
+
+            # 8c. FlClash + LuLu *:443 block alone -> unverified (must not pass)
+            fx.write_lulu_rules([{
+                "key": dev_id_key("com.anthropic.claudefordesktop"),
+                "signatureIdentifier": "com.anthropic.claudefordesktop",
+                "signatureAuthorities": [ANTHROPIC_LEAF_AUTHORITY],
+                "endpointAddr": "*",
+                "endpointPort": "443",
+                "action": "block",
+            }])
+            res_443 = fx.run_audit("--client", "flclash", "--offline", "--json")
+            _, cmap = checks_by_id(res_443)
+            self.assertEqual(cmap["lulu_rules"]["status"], "unverified")
+            self.assertEqual(res_443.returncode, 3)
+
+            # 8d. FlClash + LuLu *:* block + *:443 allow -> unverified (specific port wins in LuLu)
+            fx.write_lulu_rules([
+                {
+                    "key": dev_id_key("com.anthropic.claudefordesktop"),
+                    "signatureIdentifier": "com.anthropic.claudefordesktop",
+                    "signatureAuthorities": [ANTHROPIC_LEAF_AUTHORITY],
+                    "endpointAddr": "*",
+                    "endpointPort": "*",
+                    "action": "block",
+                },
+                {
+                    "key": dev_id_key("com.anthropic.claudefordesktop"),
+                    "signatureIdentifier": "com.anthropic.claudefordesktop",
+                    "signatureAuthorities": [ANTHROPIC_LEAF_AUTHORITY],
+                    "endpointAddr": "*",
+                    "endpointPort": "443",
+                    "action": "allow",
+                },
+            ])
+            res_mix = fx.run_audit("--client", "flclash", "--offline", "--json")
+            _, cmap = checks_by_id(res_mix)
+            self.assertEqual(cmap["lulu_rules"]["status"], "unverified")
+            self.assertEqual(res_mix.returncode, 3)
+
+            # 8e. FlClash + unrecognized LuLu bucket shape -> unverified (must not pass)
+            bad_archive = {
+                "$version": 100000,
+                "$archiver": "NSKeyedArchiver",
+                "$top": {"root": plistlib.UID(1)},
+                "$objects": [
+                    "$null",
+                    {"$class": plistlib.UID(2), "NS.keys": [plistlib.UID(3)], "NS.objects": [plistlib.UID(4)]},
+                    {"$classname": "NSMutableDictionary", "$classes": ["NSMutableDictionary", "NSDictionary", "NSObject"]},
+                    "weirdBucket",
+                    "unexpected-string-value",
+                ],
+            }
+            with open(fx.lulu_rules_path, "wb") as fh:
+                plistlib.dump(bad_archive, fh, fmt=plistlib.FMT_BINARY)
+            res_bucket = fx.run_audit("--client", "flclash", "--offline", "--json")
+            _, cmap = checks_by_id(res_bucket)
+            self.assertEqual(cmap["lulu_rules"]["status"], "unverified")
+            self.assertEqual(res_bucket.returncode, 3)
+
+            # 8e-2. FlClash + Desktop dual-stack block + global *:443 Allow -> unverified (cross-bucket override)
+            fx.write_lulu_rules([
+                {
+                    "key": dev_id_key("com.anthropic.claudefordesktop"),
+                    "signatureIdentifier": "com.anthropic.claudefordesktop",
+                    "signatureAuthorities": [ANTHROPIC_LEAF_AUTHORITY],
+                    "endpointAddr": "0.0.0.0/0",
+                    "endpointPort": "*",
+                    "action": "block",
+                },
+                {
+                    "key": dev_id_key("com.anthropic.claudefordesktop"),
+                    "signatureIdentifier": "com.anthropic.claudefordesktop",
+                    "signatureAuthorities": [ANTHROPIC_LEAF_AUTHORITY],
+                    "endpointAddr": "::/0",
+                    "endpointPort": "*",
+                    "action": "block",
+                },
+                {
+                    "key": "*",
+                    "endpointAddr": "*",
+                    "endpointPort": "443",
+                    "action": "allow",
+                    "scope": "global",
+                },
+            ])
+            res_global_allow = fx.run_audit("--client", "flclash", "--offline", "--json")
+            _, cmap = checks_by_id(res_global_allow)
+            self.assertEqual(cmap["lulu_rules"]["status"], "unverified")
+            self.assertEqual(res_global_allow.returncode, 3)
+
+            # 8e-3. FlClash + global *:* Block alone -> unverified (may block Desktop under TUN)
+            fx.write_lulu_rules([
+                {
+                    "key": "*",
+                    "endpointAddr": "*",
+                    "endpointPort": "*",
+                    "action": "block",
+                    "scope": "global",
+                },
+            ])
+            res_global_block = fx.run_audit("--client", "flclash", "--offline", "--json")
+            _, cmap = checks_by_id(res_global_block)
+            self.assertEqual(cmap["lulu_rules"]["status"], "unverified")
+            self.assertEqual(res_global_block.returncode, 3)
+
+            # 8e-4. FlClash + valid bucket with unknown action / non-dict rule entry -> unverified
+            bad_entry_archive = {
+                "$version": 100000,
+                "$archiver": "NSKeyedArchiver",
+                "$top": {"root": plistlib.UID(1)},
+                "$objects": [
+                    "$null",
+                    {"$class": plistlib.UID(2), "NS.keys": [plistlib.UID(3)], "NS.objects": [plistlib.UID(4)]},
+                    {"$classname": "NSMutableDictionary", "$classes": ["NSMutableDictionary", "NSDictionary", "NSObject"]},
+                    "com.anthropic.claudefordesktop",
+                    {"$class": plistlib.UID(2), "NS.keys": [plistlib.UID(5)], "NS.objects": [plistlib.UID(6)]},
+                    "rules",
+                    {"$class": plistlib.UID(7), "NS.objects": [plistlib.UID(8), plistlib.UID(9)]},
+                    {"$classname": "NSMutableArray", "$classes": ["NSMutableArray", "NSArray", "NSObject"]},
+                    {"$class": plistlib.UID(2), "NS.keys": [plistlib.UID(10)], "NS.objects": [plistlib.UID(11)]},
+                    "not-a-dict",
+                    "action",
+                    999,
+                ],
+            }
+            with open(fx.lulu_rules_path, "wb") as fh:
+                plistlib.dump(bad_entry_archive, fh, fmt=plistlib.FMT_BINARY)
+            res_bad_entry = fx.run_audit("--client", "flclash", "--offline", "--json")
+            _, cmap = checks_by_id(res_bad_entry)
+            self.assertEqual(cmap["lulu_rules"]["status"], "unverified")
+            self.assertEqual(res_bad_entry.returncode, 3)
+
+            # 8f. FlClash + main.log bootPreconnect (direct) -> observation only (not PAC fail)
+            fx.write_lulu_rules([{
+                "key": dev_id_key("ShipIt"),
+                "signatureIdentifier": "ShipIt",
+                "signatureAuthorities": [ANTHROPIC_LEAF_AUTHORITY],
+                "endpointAddr": "*",
+                "endpointPort": "*",
+                "action": "block",
+            }])
+            fx.claude_log_path.write_text("[bootPreconnect] proxy for https://claude.ai resolved in 1 ms (direct)\n", encoding="utf-8")
+            res_log = fx.run_audit("--client", "flclash", "--offline", "--json")
+            _, cmap = checks_by_id(res_log)
+            self.assertEqual(cmap["claude_desktop_log"]["status"], "pass")
+            self.assertTrue(cmap["claude_desktop_log"]["details"].get("observationOnly"))
+            self.assertEqual(res_log.returncode, 3)
+
+            # 8g. Orphaned core plist without FlClash.app -> software reports conflict
+            fx.flclash_core_plist_path.parent.mkdir(parents=True, exist_ok=True)
+            fx.flclash_core_plist_path.write_text("stub", encoding="utf-8")
+            _shutil.rmtree(fx.apps_dir / "FlClash.app")
+            res_orphan = fx.run_audit("--offline", "--json")
+            data, cmap = checks_by_id(res_orphan)
+            self.assertEqual(data["client"], "flclash")
+            self.assertEqual(cmap["software"]["status"], "fail")
+            self.assertTrue(cmap["software"]["details"].get("orphanedFlclashCorePlist"))
+            self.assertIn("orphaned", cmap["software"]["summary"])
+            fx.flclash_core_plist_path.unlink()
+
+            # 9. Neither Clash Party nor FlClash installed -> software fails listing both
+            res_none = fx.run_audit("--offline", "--json")
+            data, cmap = checks_by_id(res_none)
+            self.assertEqual(data["client"], "unknown")
+            self.assertEqual(cmap["software"]["status"], "fail")
+            self.assertIn("Clash Party", cmap["software"]["summary"])
+            self.assertIn("FlClash", cmap["software"]["summary"])
+            self.assertEqual(res_none.returncode, 1)
 
     def test_social_preview_png_dimensions(self):
         png_path = REPO_ROOT / ".github" / "social-preview.png"

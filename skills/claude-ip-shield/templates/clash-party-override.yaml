@@ -32,9 +32,28 @@
       - REJECT
 
 +rules:
-  # 1. Block UDP/443 (QUIC) from Claude Desktop and Claude Duet (Aibo) to prevent HTTP/3 bypass
-  - AND,((PROCESS-NAME,Claude),(NETWORK,UDP),(DST-PORT,443)),REJECT
-  - AND,((PROCESS-NAME,Aibo),(NETWORK,UDP),(DST-PORT,443)),REJECT
+  # 1. Reject UDP for every matched Claude process and domain before the group rules.
+  # mihomo skips a matched outbound that does not support UDP and keeps evaluating later rules.
+  - AND,((NETWORK,UDP),(PROCESS-NAME,Claude)),REJECT
+  - AND,((NETWORK,UDP),(PROCESS-NAME,Claude Helper)),REJECT
+  - AND,((NETWORK,UDP),(PROCESS-NAME,Aibo)),REJECT
+  - AND,((NETWORK,UDP),(PROCESS-NAME,claude)),REJECT
+  - AND,((NETWORK,UDP),(PROCESS-NAME,claude.exe)),REJECT
+  - AND,((NETWORK,UDP),(PROCESS-PATH-REGEX,.*/Claude/claude-code/.*)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,anthropic.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,claude.ai)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,claude.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,claudeusercontent.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,claudemcpclient.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,claudemcpcontent.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,challenges.cloudflare.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,arkoselabs.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,datadoghq.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,statsig.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,statsigapi.net)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,growthbook.io)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,intercom.io)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,intercom.com)),REJECT
   # 2. Route Claude Desktop, Helper, Claude Duet (Aibo), Homebrew arm64 claude.exe, and embedded CLI
   - PROCESS-NAME,Claude,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
   - PROCESS-NAME,Claude Helper,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>

@@ -1,6 +1,6 @@
 # Rollback & Troubleshooting
 
-Every hardening layer can be reverted independently without affecting the rest of macOS networking. Always inspect backups before restoring and confirm with the user before overwriting live files.
+Every hardening layer can be reverted independently without affecting the rest of macOS networking. Always inspect backups before restoring and confirm with the user before overwriting live files. This page covers Clash Party and LuLu; for FlClash, see [flclash.md](flclash.md#roll-back).
 
 ## Layer-by-Layer Rollback
 

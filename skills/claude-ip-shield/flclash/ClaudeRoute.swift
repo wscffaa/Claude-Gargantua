@@ -7,7 +7,7 @@ let blocked = "REJECT"
 
 enum Failure: String, Error {
     case offline = "The dedicated core is not responding"
-    case mismatch = "The claude-egress group must be a selector with REJECT and without DIRECT"
+    case mismatch = "The claude-egress group must be a selector starting with REJECT and without DIRECT"
     case unknown = "That route is not in the group"
     case drain = "Route changed, but old connections were not closed"
     case probe = "Claude did not answer on this route"
@@ -40,7 +40,7 @@ struct Controller {
         struct Selector: Decodable { let type: String; let now: String; let all: [String] }
         let data = try api(group, ["--fail"])
         guard let s = try? JSONDecoder().decode(Selector.self, from: data), s.type == "Selector",
-              s.all.contains(blocked), !s.all.contains("DIRECT") else { throw Failure.mismatch }
+              s.all.first == blocked, !s.all.contains("DIRECT") else { throw Failure.mismatch }
         return (s.now, s.all.filter { $0 != blocked })
     }
 

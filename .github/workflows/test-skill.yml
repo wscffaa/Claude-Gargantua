@@ -30,14 +30,117 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Syntax-check audit script and JS override
+      - name: Install pinned mihomo v1.19.34
+        shell: bash
+        run: |
+          set -euo pipefail
+          os="$(uname -s)"
+          arch="$(uname -m)"
+          case "${os}-${arch}" in
+            Linux-x86_64)
+              asset="mihomo-linux-amd64-v1.19.34.gz"
+              sha="223fab877e5795ce780ba39902e5f0b1113c1256ae244a7160f1165e017e9ccc"
+              ;;
+            Darwin-arm64)
+              asset="mihomo-darwin-arm64-v1.19.34.gz"
+              sha="1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c"
+              ;;
+            *)
+              echo "::error::Unsupported runner platform for pinned mihomo: ${os}-${arch}"
+              exit 1
+              ;;
+          esac
+          dest="${RUNNER_TEMP}/mihomo-bin"
+          mkdir -p "${dest}"
+          archive="${RUNNER_TEMP}/${asset}"
+          curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/${asset}" -o "${archive}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "${sha}  ${archive}" | sha256sum -c -
+          else
+            echo "${sha}  ${archive}" | shasum -a 256 -c -
+          fi
+          gzip -dc "${archive}" > "${dest}/mihomo"
+          chmod +x "${dest}/mihomo"
+          echo "${dest}" >> "${GITHUB_PATH}"
+          "${dest}/mihomo" -v
+
+      - name: Syntax-check scripts and JS overrides
         run: |
           bash -n skills/claude-ip-shield/scripts/audit_claude_ip.sh
+          bash -n skills/claude-ip-shield/flclash/setup.sh
+          sh -n skills/claude-ip-shield/flclash/killswitch.sh
           node --check skills/claude-ip-shield/templates/clash-party-override.js
+          node --check skills/claude-ip-shield/flclash/flclash-relay.js
+          python3 -I -X "pycache_prefix=${RUNNER_TEMP}/pycache" -m py_compile skills/claude-ip-shield/flclash/claude_browser.py tests/test_flclash.py
 
       - name: Run ShellCheck on Ubuntu runner
         if: runner.os == 'Linux'
         run: shellcheck skills/claude-ip-shield/scripts/audit_claude_ip.sh
 
-      - name: Run Python unit test suite
-        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Run audit unit test suite
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_audit_claude_ip -v
+
+      - name: Run FlClash and UDP rule tests with isolated mihomo (fail if required tests miss or skip)
+        env:
+          RUNNER_OS: ${{ runner.os }}
+          FLCLASH_LIVE_PORT_TESTS: "1"
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          import os, sys, unittest
+
+          class RecordingResult(unittest.TextTestResult):
+              def __init__(self, *args, **kwargs):
+                  super().__init__(*args, **kwargs)
+                  self.passed_ids = set()
+
+              def addSuccess(self, test):
+                  super().addSuccess(test)
+                  self.passed_ids.add(test.id())
+
+          runner = unittest.TextTestRunner(verbosity=2, resultclass=RecordingResult)
+          suite = unittest.defaultTestLoader.loadTestsFromName("tests.test_flclash")
+          result = runner.run(suite)
+          if not result.wasSuccessful():
+              sys.exit(1)
+
+          required_ids = {
+              "tests.test_flclash.RelayScript.test_keeps_profile_and_avoids_name_collision",
+              "tests.test_flclash.RelayScript.test_includes_all_published_inbound_ranges",
+              "tests.test_flclash.RelayScript.test_rejects_profile_using_the_reserved_port",
+              "tests.test_flclash.Routing.test_without_relay_claude_uses_the_subscription",
+              "tests.test_flclash.Routing.test_relay_moves_only_claude_and_rejects_udp",
+              "tests.test_flclash.Routing.test_egress_is_closed_by_default_and_never_fails_over",
+              "tests.test_flclash.Routing.test_udp_repro_old_rules_udp_off_falls_through",
+              "tests.test_flclash.Routing.test_udp_old_rules_udp_on_stays_on_claude_node",
+              "tests.test_flclash.Routing.test_udp_js_override_rejects_udp_with_udp_off_and_on",
+              "tests.test_flclash.Routing.test_udp_yaml_override_rejects_udp_with_udp_off_and_on",
+              "tests.test_flclash.SetupValidationAndSettings.test_validate_config_accepts_valid_and_rejects_bad_inbounds_and_groups",
+              "tests.test_flclash.SetupValidationAndSettings.test_pin_cli_refuses_concurrent_changes_and_keeps_backups",
+              "tests.test_flclash.SetupValidationAndSettings.test_cleanup_commit_state_and_concurrent_modify_rolls_back",
+              "tests.test_flclash.SetupValidationAndSettings.test_restart_old_core_requires_port_ownership_and_socks5",
+              "tests.test_flclash.SetupValidationAndSettings.test_plist_symlink_and_hardlink_rejected",
+              "tests.test_flclash.Firewall.test_status_fails_when_pf_disabled_or_anchor_unreachable",
+              "tests.test_flclash.Browser.test_preferences_keep_existing_values",
+          }
+          if os.environ.get("RUNNER_OS") == "macOS":
+              required_ids |= {
+                  "tests.test_flclash.Setup.test_check_writes_nothing_and_reports_a_port_conflict",
+                  "tests.test_flclash.Setup.test_install_refuses_non_socket_control_path",
+                  "tests.test_flclash.Setup.test_install_rejects_loaded_service_without_plist",
+                  "tests.test_flclash.Setup.test_install_rejects_wrong_port_and_restores_previous_state",
+                  "tests.test_flclash.Setup.test_install_fails_when_foreign_pid_owns_port_and_rolls_back",
+                  "tests.test_flclash.Setup.test_reinstall_rollback_on_late_failure_restores_order_and_markers",
+                  "tests.test_flclash.Setup.test_reinstall_rollback_skips_menu_when_route_restore_fails",
+                  "tests.test_flclash.Setup.test_uninstall_succeeds_when_bootout_reports_operation_in_progress",
+                  "tests.test_flclash.Setup.test_uninstall_fails_when_service_stays_visible_after_bootout",
+                  "tests.test_flclash.Setup.test_uninstall_fails_when_service_query_errors",
+                  "tests.test_flclash.Setup.test_uninstall_fails_when_old_pid_still_listens",
+                  "tests.test_flclash.Setup.test_uninstall_ignores_a_foreign_listener_when_the_core_was_not_running",
+                  "tests.test_flclash.Setup.test_install_switch_and_uninstall",
+                  "tests.test_flclash.Firewall.test_rules_and_daemon_are_valid",
+              }
+          missing_or_skipped = sorted(required_ids - result.passed_ids)
+          if missing_or_skipped:
+              sys.stderr.write("ERROR: required FlClash tests missing or skipped:\n  " + "\n  ".join(missing_or_skipped) + "\n")
+              sys.exit(1)
+          PY

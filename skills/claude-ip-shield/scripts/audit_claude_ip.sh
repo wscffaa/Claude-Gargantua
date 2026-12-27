@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Read-only audit script for claude-ip-shield (macOS Only: Clash Party + LuLu v4.6+ passive mode).
-# Performs zero writes to host configuration or system state.
+# Read-only audit script for claude-ip-shield (macOS: Clash Party or FlClash Layer 1 + Layer 2 + Layer 3 + Layer 4).
+# Performs zero writes to host configuration or system state and never uses sudo.
 
+CLIENT_MODE="auto"
 PORT=17896
 PAC_PORT=10000
 PAC_URL=""
@@ -14,6 +15,7 @@ SETTINGS_PATH="${HOME}/.claude/settings.json"
 LULU_PLIST_PATH="/Library/Objective-See/LuLu/preferences.plist"
 LULU_RULES_PATH="/Library/Objective-See/LuLu/rules.plist"
 LULU_RULES_EXPLICIT=0
+FLCLASH_CORE_PLIST_PATH="${AUDIT_FLCLASH_CORE_PLIST:-${HOME}/Library/LaunchAgents/local.claude-egress.core.plist}"
 CLAUDE_LOG_PATH="${HOME}/Library/Logs/Claude/main.log"
 CLAUDE_VERSIONS_DIR="${AUDIT_CLAUDE_VERSIONS_DIR:-${HOME}/.local/share/claude/versions}"
 
@@ -27,12 +29,14 @@ usage() {
 Usage: audit_claude_ip.sh [OPTIONS]
 
 Pure read-only audit for four-layer macOS Claude egress shielding
-(Clash Party dedicated listener + fail-closed PAC + ~/.claude/settings.json + LuLu v4.6+ passive mode).
+(Layer 1: Clash Party or FlClash on 127.0.0.1:17896; Layer 2: ~/.claude/settings.json;
+Layer 3: LuLu v4.6+ passive mode or pf rules; Layer 4: read-only audit).
 
 Options:
   --help, -h             Show this help message and exit 0
   --json                 Emit compact structured JSON report
   --offline              Skip live curl network probes and live PAC fetch
+  --client <mode>        Layer 1 client mode: auto|clash-party|flclash (default: auto)
   --port <port>          Dedicated localhost proxy port (default: 17896, decimal 1..65535)
   --pac-port <port>      Clash Party local PAC port (default: 10000, decimal 1..65535)
   --pac-url <url>        Local PAC URL to verify in online mode (default: http://127.0.0.1:<pac-port>/pac)
@@ -40,12 +44,15 @@ Options:
   --settings <path>      Path to Claude settings.json (default: ~/.claude/settings.json)
   --lulu-plist <path>    Path to LuLu preferences plist (default: /Library/Objective-See/LuLu/preferences.plist)
   --lulu-rules <path>    Path to LuLu NSKeyedArchiver rules plist (default: active profile or /Library/Objective-See/LuLu/rules.plist)
+  --flclash-core-plist <path>
+                         Path to FlClash dedicated core LaunchAgent plist (default: ~/Library/LaunchAgents/local.claude-egress.core.plist)
   --claude-log <path>    Path to Claude Desktop main.log (default: ~/Library/Logs/Claude/main.log)
   --claude-versions-dir <path>
                          Path to Claude Code versions directory (default: ~/.local/share/claude/versions)
 
 Examples:
   ./audit_claude_ip.sh
+  ./audit_claude_ip.sh --client flclash --offline --json
   ./audit_claude_ip.sh --offline --json
   ./audit_claude_ip.sh --offline --pac-file ./templates/clash-party.pac --json
   ./audit_claude_ip.sh --port 17896 --pac-port 10000 --settings ~/.claude/settings.json
@@ -54,10 +61,10 @@ Exit codes:
   0  All required checks verified and passed (warnings/skips allowed)
   1  One or more required checks failed
   2  Invalid CLI arguments
-  3  No failures detected, but one or more checks are unverified (e.g. root-owned LuLu files unreadable)
+  3  No failures detected, but one or more checks are unverified (e.g. root-owned LuLu files unreadable, or FlClash pf/relay unchecked)
 
 JSON schema summary (--json):
-  {"schemaVersion":1,"port":17896,"pacPort":10000,"offline":false,"overall":"pass|unverified|fail",
+  {"schemaVersion":1,"client":"clash-party|flclash|unknown","clientReason":"...","port":17896,"pacPort":10000,"offline":false,"overall":"pass|unverified|fail",
    "counts":{"pass":0,"warn":0,"unverified":0,"fail":0,"skip":0},
    "checks":[{"id":"...","status":"pass|warn|unverified|fail|skip","summary":"...","details":{}}]}
 EOF
@@ -82,6 +89,16 @@ while [[ $# -gt 0 ]]; do
     --offline)
       OFFLINE=1
       shift
+      ;;
+    --client)
+      [[ $# -ge 2 ]] || die_usage "--client requires a value"
+      CLIENT_MODE="$2"
+      shift 2
+      ;;
+    --flclash-core-plist)
+      [[ $# -ge 2 ]] || die_usage "--flclash-core-plist requires a value"
+      FLCLASH_CORE_PLIST_PATH="$2"
+      shift 2
       ;;
     --port)
       [[ $# -ge 2 ]] || die_usage "--port requires a value"
@@ -135,6 +152,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+case "$CLIENT_MODE" in
+  auto|clash-party|flclash) ;;
+  *) die_usage "invalid --client value '${CLIENT_MODE}' (must be auto, clash-party, or flclash)" ;;
+esac
+
 # Strict decimal validation (rejects leading zeros like 08 and >5-digit ints safely on Bash 3.2+).
 if ! [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( 10#$PORT < 1 || 10#$PORT > 65535 )); then
   die_usage "invalid --port value '${PORT}' (must be a decimal integer in 1..65535)"
@@ -181,6 +203,8 @@ else
   NETSTAT_SHELL_STATUS="not_found"
 fi
 
+export AUDIT_CLIENT_MODE="$CLIENT_MODE"
+export AUDIT_FLCLASH_CORE_PLIST_PATH="$FLCLASH_CORE_PLIST_PATH"
 export AUDIT_PORT="$PORT"
 export AUDIT_PAC_PORT="$PAC_PORT"
 export AUDIT_PAC_URL="$PAC_URL"
@@ -211,6 +235,8 @@ import socket
 import subprocess
 import sys
 
+CLIENT_MODE = os.environ["AUDIT_CLIENT_MODE"]
+FLCLASH_CORE_PLIST_PATH = os.environ["AUDIT_FLCLASH_CORE_PLIST_PATH"]
 PORT = int(os.environ["AUDIT_PORT"])
 PORT_STR = str(PORT)
 PAC_PORT = int(os.environ["AUDIT_PAC_PORT"])
@@ -291,6 +317,29 @@ HTTP_CODE_RE = re.compile(r"^[0-9]{3}$")
 checks = []
 resolved_active_rules_path = LULU_RULES_PATH
 claude_duet_installed = False
+SELECTED_CLIENT = "unknown"
+SELECTED_CLIENT_REASON = "no_supported_client_found"
+lulu_disabled_for_flclash = False
+
+
+def detect_client():
+    global SELECTED_CLIENT, SELECTED_CLIENT_REASON
+    if CLIENT_MODE in ("clash-party", "flclash"):
+        SELECTED_CLIENT = CLIENT_MODE
+        SELECTED_CLIENT_REASON = "explicit_flag"
+        return
+    if os.path.exists(FLCLASH_CORE_PLIST_PATH):
+        SELECTED_CLIENT = "flclash"
+        SELECTED_CLIENT_REASON = "flclash_core_plist_present"
+    elif os.path.exists(os.path.join(APPS_DIR, "Clash Party.app")):
+        SELECTED_CLIENT = "clash-party"
+        SELECTED_CLIENT_REASON = "clash_party_app_present"
+    elif os.path.exists(os.path.join(APPS_DIR, "FlClash.app")):
+        SELECTED_CLIENT = "flclash"
+        SELECTED_CLIENT_REASON = "flclash_app_present"
+    else:
+        SELECTED_CLIENT = "unknown"
+        SELECTED_CLIENT_REASON = "no_supported_client_found"
 
 
 def add_check(check_id, status, summary, details=None):
@@ -304,7 +353,10 @@ def add_check(check_id, status, summary, details=None):
 
 def check_software():
     global claude_duet_installed
+    detect_client()
     clash_party = os.path.exists(os.path.join(APPS_DIR, "Clash Party.app"))
+    flclash = os.path.exists(os.path.join(APPS_DIR, "FlClash.app"))
+    flclash_core_plist = os.path.exists(FLCLASH_CORE_PLIST_PATH)
     lulu = os.path.exists(os.path.join(APPS_DIR, "LuLu.app"))
     claude_desktop = os.path.exists(os.path.join(APPS_DIR, "Claude.app"))
     claude_duet = os.path.exists(os.path.join(APPS_DIR, "Claude Duet.app"))
@@ -312,36 +364,68 @@ def check_software():
     brew = shutil.which("brew") is not None
     claude_duet_installed = claude_duet
 
+    orphaned_core_plist = flclash_core_plist and not flclash
     installed = {
+        "client": SELECTED_CLIENT,
+        "clientReason": SELECTED_CLIENT_REASON,
         "clashParty": clash_party,
+        "flclash": flclash,
+        "flclashCorePlist": flclash_core_plist,
+        "orphanedFlclashCorePlist": orphaned_core_plist,
         "lulu": lulu,
         "claudeDesktop": claude_desktop,
         "claudeDuet": claude_duet,
         "claudeCodeCli": claude_cli,
         "homebrew": brew,
     }
-    missing_core = [
-        name for name, present in (
+    if SELECTED_CLIENT == "flclash":
+        required = (
+            ("FlClash", flclash),
+            ("Claude Desktop", claude_desktop),
+            ("Claude Code CLI", claude_cli),
+        )
+    elif SELECTED_CLIENT == "clash-party":
+        required = (
             ("Clash Party", clash_party),
             ("LuLu", lulu),
             ("Claude Desktop", claude_desktop),
             ("Claude Code CLI", claude_cli),
         )
-        if not present
-    ]
+    else:
+        required = (
+            ("Clash Party or FlClash", clash_party or flclash),
+            ("Claude Desktop", claude_desktop),
+            ("Claude Code CLI", claude_cli),
+        )
+    missing_core = [name for name, present in required if not present]
+    orphan_note = (
+        "; conflict: orphaned local.claude-egress.core.plist found without FlClash.app "
+        "(pass --client explicitly or remove the leftover core)"
+        if orphaned_core_plist
+        else ""
+    )
     if not missing_core:
-        add_check("software", "pass", "All core applications detected", installed)
+        add_check(
+            "software",
+            "pass",
+            f"All core applications detected (client={SELECTED_CLIENT}, reason={SELECTED_CLIENT_REASON}){orphan_note}",
+            installed,
+        )
     else:
         add_check(
             "software",
             "fail",
-            "Missing core applications: " + ", ".join(missing_core),
+            f"Missing core applications (client={SELECTED_CLIENT}, reason={SELECTED_CLIENT_REASON}): " + ", ".join(missing_core) + orphan_note,
             installed,
         )
 
 
-def probe_loopback_tcp_listener(port, timeout=2.0):
-    """Read-only loopback TCP connect probe used ONLY when netstat exits 0 with empty stdout."""
+def probe_loopback_tcp_listener(port, timeout=8.0):
+    """Read-only loopback TCP connect probe used ONLY when netstat exits 0 with empty stdout.
+
+    A busy Mac can take about 3 seconds to complete a loopback connect to a healthy
+    listener, so a short timeout reports a false failure. A closed port is refused at once.
+    """
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=timeout):
             return True, "connected"
@@ -597,7 +681,65 @@ def strict_int(val):
 
 
 def check_lulu_preferences():
-    global resolved_active_rules_path
+    global resolved_active_rules_path, lulu_disabled_for_flclash
+
+    if SELECTED_CLIENT == "flclash":
+        lulu_app = os.path.exists(os.path.join(APPS_DIR, "LuLu.app"))
+        if not lulu_app and not os.path.exists(LULU_PLIST_PATH):
+            add_check(
+                "lulu_preferences",
+                "skip",
+                "LuLu is optional with FlClash and not installed",
+                {"client": "flclash", "optional": True, "exists": False},
+            )
+            return
+        if not os.path.exists(LULU_PLIST_PATH):
+            add_check(
+                "lulu_preferences",
+                "unverified",
+                "LuLu.app is present with FlClash but preferences plist was not found; verify it does not block Claude Desktop under TUN",
+                {"client": "flclash", "optional": True, "exists": False},
+            )
+            return
+        try:
+            prefs = load_plist_only(LULU_PLIST_PATH)
+        except PermissionError:
+            add_check(
+                "lulu_preferences",
+                "unverified",
+                "LuLu preferences plist requires elevated privileges to read; verify LuLu does not block Claude Desktop under FlClash TUN",
+                {"client": "flclash", "optional": True, "exists": True, "readable": False},
+            )
+            return
+        except Exception as exc:
+            add_check(
+                "lulu_preferences",
+                "unverified",
+                f"Failed to parse LuLu preferences plist ({type(exc).__name__}); verify LuLu does not block Claude Desktop under FlClash TUN",
+                {"client": "flclash", "optional": True, "exists": True, "readable": True},
+            )
+            return
+        if isinstance(prefs, dict):
+            raw_profile = prefs.get("currentProfile")
+            if isinstance(raw_profile, str) and raw_profile.strip() and not LULU_RULES_EXPLICIT:
+                base_dir = os.path.dirname(os.path.abspath(LULU_PLIST_PATH))
+                resolved_active_rules_path = os.path.join(base_dir, raw_profile.strip(), "rules.plist")
+            if objc_bool_truthy(prefs.get("disabled")) is True:
+                lulu_disabled_for_flclash = True
+                add_check(
+                    "lulu_preferences",
+                    "pass",
+                    "LuLu is installed with FlClash but disabled",
+                    {"client": "flclash", "optional": True, "disabled": True},
+                )
+                return
+        add_check(
+            "lulu_preferences",
+            "pass",
+            "LuLu is installed with FlClash (optional); checking rules for Claude Desktop TUN compatibility",
+            {"client": "flclash", "optional": True, "disabled": False},
+        )
+        return
 
     if not os.path.exists(LULU_PLIST_PATH):
         add_check(
@@ -931,6 +1073,226 @@ def directory_prefix_overlaps_protected_claude(dir_pattern, claude_code_prefixes
 
 def check_lulu_rules():
     rules_path = resolved_active_rules_path
+    if SELECTED_CLIENT == "flclash":
+        if lulu_disabled_for_flclash:
+            add_check(
+                "lulu_rules",
+                "skip",
+                "LuLu is disabled, so its rules will not block Claude Desktop under FlClash TUN",
+                {"client": "flclash", "optional": True, "disabled": True},
+            )
+            return
+        lulu_app = os.path.exists(os.path.join(APPS_DIR, "LuLu.app"))
+        if not lulu_app and not os.path.exists(LULU_PLIST_PATH) and not (LULU_RULES_EXPLICIT and os.path.exists(rules_path)):
+            add_check(
+                "lulu_rules",
+                "skip",
+                "LuLu is optional with FlClash and not installed",
+                {"client": "flclash", "optional": True, "exists": False},
+            )
+            return
+        if not os.path.exists(rules_path):
+            add_check(
+                "lulu_rules",
+                "unverified",
+                "LuLu is present with FlClash but rules plist was not found; verify Claude Desktop is not blocked under TUN",
+                {"client": "flclash", "optional": True, "exists": False},
+            )
+            return
+        try:
+            raw_data = load_plist_only(rules_path)
+        except PermissionError:
+            add_check(
+                "lulu_rules",
+                "unverified",
+                "LuLu rules plist requires elevated privileges to read; verify Claude Desktop is not blocked under FlClash TUN",
+                {"client": "flclash", "optional": True, "exists": True, "readable": False},
+            )
+            return
+        except Exception as exc:
+            add_check(
+                "lulu_rules",
+                "unverified",
+                f"Could not parse LuLu rules plist ({type(exc).__name__}); verify Claude Desktop is not blocked under FlClash TUN",
+                {"client": "flclash", "optional": True, "exists": True, "readable": True},
+            )
+            return
+        if not (isinstance(raw_data, dict) and raw_data.get("$archiver") == "NSKeyedArchiver"):
+            add_check(
+                "lulu_rules",
+                "unverified",
+                "Unrecognized LuLu rules format; verify Claude Desktop is not blocked under FlClash TUN",
+                {"client": "flclash", "optional": True},
+            )
+            return
+        try:
+            decoded = decode_ns_keyed_archive(raw_data)
+            rules = extract_rules_from_decoded_archive(decoded)
+        except Exception as exc:
+            add_check(
+                "lulu_rules",
+                "unverified",
+                f"Failed to decode NSKeyedArchiver LuLu rules ({type(exc).__name__}); verify Claude Desktop is not blocked under FlClash TUN",
+                {"client": "flclash", "optional": True},
+            )
+            return
+        if not isinstance(decoded, dict):
+            add_check(
+                "lulu_rules",
+                "unverified",
+                "Unrecognized LuLu archive root shape; verify Claude Desktop is not blocked under FlClash TUN",
+                {"client": "flclash", "optional": True},
+            )
+            return
+        unrecognized_buckets = sum(
+            1
+            for k, v in decoded.items()
+            if k != "__class__"
+            and isinstance(k, str)
+            and not ((isinstance(v, dict) and isinstance(v.get("rules"), list)) or isinstance(v, list))
+        )
+        if unrecognized_buckets > 0:
+            add_check(
+                "lulu_rules",
+                "unverified",
+                f"LuLu archive has {unrecognized_buckets} unrecognized bucket(s); verify Claude Desktop is not blocked under FlClash TUN",
+                {"client": "flclash", "optional": True, "unrecognizedBuckets": unrecognized_buckets},
+            )
+            return
+
+        unrecognized_entries = 0
+        for outer_bucket, bucket_val in decoded.items():
+            if outer_bucket == "__class__" or not isinstance(outer_bucket, str):
+                continue
+            if isinstance(bucket_val, dict) and isinstance(bucket_val.get("rules"), list):
+                bucket_items = bucket_val["rules"]
+            elif isinstance(bucket_val, list):
+                bucket_items = bucket_val
+            else:
+                continue
+            for node in bucket_items:
+                if not isinstance(node, dict) or "action" not in node:
+                    unrecognized_entries += 1
+                    continue
+                if objc_bool_truthy(node.get("disabled")) or objc_bool_truthy(node.get("isDisabled")):
+                    continue
+                if normalize_action(node.get("action")) is None:
+                    unrecognized_entries += 1
+        if unrecognized_entries > 0:
+            add_check(
+                "lulu_rules",
+                "unverified",
+                f"LuLu archive contains {unrecognized_entries} unrecognized rule entr(ies); verify Claude Desktop is not blocked under FlClash TUN",
+                {"client": "flclash", "optional": True, "unrecognizedEntries": unrecognized_entries},
+            )
+            return
+
+        local_allow_eps = {("127.0.0.1", PORT_STR), ("127.0.0.1", PAC_PORT_STR)}
+
+        def classify_entries(entries):
+            blocks = [e for e in entries if e["action"] == "block"]
+            if not blocks:
+                return "clear"
+            has_star_block = any(e["endpointAddr"] == "*" and e["endpointPort"] == "*" for e in blocks)
+            has_v4_all = any(e["endpointAddr"] == "0.0.0.0/0" and e["endpointPort"] == "*" for e in blocks)
+            has_v6_all = any(e["endpointAddr"] == "::/0" and e["endpointPort"] == "*" for e in blocks)
+            has_non_local_allow = any(
+                e["action"] == "allow" and (e["endpointAddr"], e["endpointPort"]) not in local_allow_eps
+                for e in entries
+            )
+            if (has_star_block or (has_v4_all and has_v6_all)) and not has_non_local_allow:
+                return "blocking"
+            if any((e["endpointAddr"], e["endpointPort"]) not in local_allow_eps for e in blocks):
+                return "ambiguous"
+            return "clear"
+
+        desktop_ids = list(DESKTOP_PAC_IDENTITIES) + ([CLAUDE_DUET_IDENTITY] if claude_duet_installed else [])
+        blocking = []
+        ambiguous = []
+        matched_rule_ids = set()
+        for ident in desktop_ids:
+            entries = [r for r in rules if rule_matches_anthropic_identity(r, ident)]
+            for r in entries:
+                matched_rule_ids.add(id(r))
+            verdict = classify_entries(entries)
+            if verdict == "blocking":
+                blocking.append(ident)
+            elif verdict == "ambiguous":
+                ambiguous.append(ident)
+        app_dir_wildcard = CLAUDE_APP_DIR_PREFIX + "/*"
+        dir_entries = [r for r in rules if r["outerBucket"] == app_dir_wildcard]
+        for r in dir_entries:
+            matched_rule_ids.add(id(r))
+        dir_verdict = classify_entries(dir_entries)
+        if dir_verdict == "blocking":
+            blocking.append(app_dir_wildcard)
+        elif dir_verdict == "ambiguous":
+            ambiguous.append(app_dir_wildcard)
+
+        # Cross-bucket check: global or overlapping directory rules may override or block Desktop under LuLu.
+        other_allows = []
+        other_blocks = []
+        for r in rules:
+            if id(r) in matched_rule_ids:
+                continue
+            applies_to_desktop = r["isGlobal"] or (
+                r["isDirectory"] and (
+                    r["outerBucket"].endswith("/*") and (
+                        (CLAUDE_APP_DIR_PREFIX + "/").startswith(r["outerBucket"][:-1])
+                        or r["outerBucket"][:-1].startswith(CLAUDE_APP_DIR_PREFIX + "/")
+                        or (
+                            claude_duet_installed
+                            and (
+                                (CLAUDE_DUET_DIR_PREFIX + "/").startswith(r["outerBucket"][:-1])
+                                or r["outerBucket"][:-1].startswith(CLAUDE_DUET_DIR_PREFIX + "/")
+                            )
+                        )
+                    )
+                )
+            )
+            if not applies_to_desktop:
+                continue
+            ep = (r["endpointAddr"], r["endpointPort"])
+            if r["action"] == "allow" and ep not in local_allow_eps:
+                other_allows.append(r["outerBucket"])
+            elif r["action"] == "block" and ep not in local_allow_eps:
+                other_blocks.append(r["outerBucket"])
+
+        if blocking and not other_allows:
+            add_check(
+                "lulu_rules",
+                "fail",
+                "LuLu rules block all outbound traffic for Claude Desktop (" + ", ".join(blocking) + "), which blocks Desktop under FlClash TUN",
+                {"client": "flclash", "optional": True, "blockingIdentities": blocking},
+            )
+        elif blocking and other_allows:
+            add_check(
+                "lulu_rules",
+                "unverified",
+                "LuLu Desktop block rules coexist with other applicable Allow rules (" + ", ".join(sorted(set(other_allows))) + "); verify precedence manually under FlClash TUN",
+                {"client": "flclash", "optional": True, "blockingIdentities": blocking, "otherAllowBuckets": sorted(set(other_allows))},
+            )
+        elif ambiguous or other_blocks:
+            details = {"client": "flclash", "optional": True}
+            if ambiguous:
+                details["ambiguousIdentities"] = ambiguous
+            if other_blocks:
+                details["otherBlockBuckets"] = sorted(set(other_blocks))
+            add_check(
+                "lulu_rules",
+                "unverified",
+                "LuLu rules have partial, port-specific, global, or overlapping directory rules affecting Claude Desktop; verify manually under FlClash TUN",
+                details,
+            )
+        else:
+            add_check(
+                "lulu_rules",
+                "pass",
+                "LuLu is present with FlClash and no Desktop-blocking outbound rule was found",
+                {"client": "flclash", "optional": True, "decodedRuleCount": len(rules)},
+            )
+        return
+
     if not os.path.exists(rules_path):
         add_check(
             "lulu_rules",
@@ -1167,6 +1529,14 @@ def validate_pac_content(pac_text):
 
 
 def check_pac():
+    if SELECTED_CLIENT == "flclash":
+        add_check(
+            "pac",
+            "skip",
+            "Skipped PAC check for flclash client (FlClash routes Claude Desktop via TUN and flclash-relay.js rather than local PAC)",
+            {"client": "flclash", "mode": "skipped_for_flclash"},
+        )
+        return
     if PAC_FILE:
         if not os.path.exists(PAC_FILE):
             add_check("pac", "fail", "Specified PAC file not found", {"mode": "file", "exists": False})
@@ -1337,6 +1707,16 @@ def check_claude_desktop_log():
         "latestBootPreconnectMode": latest_mode,
         "errInvalidHandleCount": err_count,
     }
+
+    if SELECTED_CLIENT == "flclash":
+        details["observationOnly"] = True
+        add_check(
+            "claude_desktop_log",
+            "pass",
+            f"FlClash observation only (latest bootPreconnect={latest_mode}, ERR_INVALID_HANDLE={err_count}); verify TUN and relay separately",
+            details,
+        )
+        return
 
     if latest_mode == "direct":
         add_check(
@@ -1610,12 +1990,24 @@ def check_live_probes():
         )
 
 
+def check_flclash_runtime():
+    if SELECTED_CLIENT != "flclash":
+        return
+    add_check(
+        "flclash_runtime",
+        "unverified",
+        "Run `sudo sh skills/claude-ip-shield/flclash/killswitch.sh status` to check pf, and confirm FlClash is in rule mode with TUN enabled and flclash-relay.js attached to the active profile",
+        {"client": "flclash", "requiresSudoCheck": True, "requiresManualFlClashCheck": True},
+    )
+
+
 check_software()
 check_listener()
 check_settings()
 check_lulu_preferences()
 check_lulu_rules()
 check_pac()
+check_flclash_runtime()
 check_claude_desktop_log()
 check_telemetry_env()
 check_stale_versions()
@@ -1637,6 +2029,8 @@ else:
 
 report = {
     "schemaVersion": 1,
+    "client": SELECTED_CLIENT,
+    "clientReason": SELECTED_CLIENT_REASON,
     "port": PORT,
     "pacPort": PAC_PORT,
     "offline": OFFLINE,
@@ -1648,7 +2042,7 @@ report = {
 if JSON_OUTPUT:
     print(json.dumps(report, separators=(",", ":")))
 else:
-    print(f"claude-ip-shield audit (port={PORT}, pacPort={PAC_PORT}, offline={str(OFFLINE).lower()})")
+    print(f"claude-ip-shield audit (client={SELECTED_CLIENT}, reason={SELECTED_CLIENT_REASON}, port={PORT}, pacPort={PAC_PORT}, offline={str(OFFLINE).lower()})")
     for item in checks:
         tag = item["status"].upper().ljust(10)
         print(f"  [{tag}] {item['id']}: {item['summary']}")

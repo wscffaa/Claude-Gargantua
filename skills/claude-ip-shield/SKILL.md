@@ -1,63 +1,66 @@
 ---
 name: claude-ip-shield
-description: Claude-Gargantua (macOS Only · No-VM): harden and audit four-layer fail-closed IP leak protection for native Claude Desktop, Claude Duet (Aibo), and Claude Code CLI using Clash Party (dedicated port 17896 listener + REJECT fallback + fail-closed local PAC on 127.0.0.1:10000), ~/.claude/settings.json proxy pinning, and LuLu v4.6+ passive firewall rules. Includes an experimental FlClash route with a menu bar selector, separate browser and pf firewall. Use when setting up, verifying, troubleshooting, or rolling back macOS Claude IP isolation.
+description: >-
+  Claude-Gargantua (macOS Primary · No-VM): configure and audit four-layer fail-closed IP leak protection for native Claude Desktop, Claude Duet (Aibo), and Claude Code CLI on 127.0.0.1:17896. One design with two options: Clash Party with LuLu v4.6+, or FlClash with pf rules. Use when setting up, switching clients, verifying, troubleshooting, or rolling back macOS Claude IP isolation.
 ---
 
-# Claude-Gargantua (macOS Only · No-VM)
+# Claude-Gargantua (macOS Primary · No-VM)
 
-**macOS Only · No-VM.** Configure and audit four-layer fail-closed IP leak isolation for native **Claude Desktop**, **Claude Duet (`Aibo`)**, and **Claude Code CLI** on macOS using **Clash Party** and **LuLu Firewall (v4.6.0+ passive mode)** directly on the host without a VM. This skill keeps Claude traffic pinned to a dedicated localhost listener (`127.0.0.1:17896`) backed by a `REJECT`-terminated proxy group and a fail-closed local PAC (`http://127.0.0.1:10000/pac`), preventing direct leaks even if Clash Party switches to Global/Direct mode or if all configured nodes go offline. (Directory path `skills/claude-ip-shield/` is preserved for backward compatibility.)
+Set up and audit fail-closed IP protection for native **Claude Desktop**, **Claude Duet (`Aibo`)**, and **Claude Code CLI** on macOS, without a VM. Claude reaches the network only through `127.0.0.1:17896`. If the proxy fails, Claude is blocked and never connects directly.
+
+## One Design, Two Options
+
+The user makes one choice, the proxy client, and it also decides the firewall. Everything else is shared.
+
+| Layer | With Clash Party | With FlClash |
+|---|---|---|
+| 1. Proxy client on `127.0.0.1:17896` (`udp: false`, no `DIRECT`, UDP of matched Claude traffic rejected) | Override plus local PAC at `http://127.0.0.1:10000/pac`; `fallback` group ending in `REJECT` | Dedicated `mihomo` core with a manual selector starting at `REJECT`; `flclash/flclash-relay.js` in rule mode with TUN on |
+| 2. CLI settings | The 6 proxy keys from `templates/claude-settings.env.json` in `~/.claude/settings.json` | Same keys, written by `flclash/setup.sh install` |
+| 3. Firewall | LuLu v4.6.0+ passive mode, per Claude app | `pf` rules from `flclash/killswitch.sh`, for Anthropic's published address ranges only |
+| 4. Read-only audit | `scripts/audit_claude_ip.sh --client clash-party` | `scripts/audit_claude_ip.sh --client flclash` |
+| Guide | [references/architecture-and-layers.md](references/architecture-and-layers.md) | [references/flclash.md](references/flclash.md) |
+
+**Do not use Clash Party's strict LuLu Desktop rules with FlClash.** They allow only ports `17896` and `10000` on `127.0.0.1` and would block Desktop traffic that goes through TUN.
+
+The FlClash part has not been tested on real hardware by the maintainer. Tell the user before they choose it.
 
 ## Mandatory Safety Guardrails
 
-Follow these rules before executing any command or editing any file:
-
-1. **Always audit first**: run the bundled read-only script `scripts/audit_claude_ip.sh` before proposing any change. Note that exit `3` (`unverified`) means no failures were found but root-owned LuLu files could not be read without elevated privileges.
-2. **Backup, diff, and confirm before any write**: before installing casks, editing Clash Party overrides, modifying `~/.claude/settings.json`, changing LuLu preferences/rules (including disabling `allowLocalHost`), or restarting Clash Party or Claude, back up every target file, display the exact diff or command, and obtain explicit user approval.
-3. **Never bypass macOS security controls**: never disable SIP, code signing, or TCC. LuLu's macOS System/Network Extension approval must be clicked by the human user in **System Settings → General → Login Items & Extensions**.
+1. **Always audit first**: run `scripts/audit_claude_ip.sh` (read-only, never uses `sudo`). Exit `3` (`unverified`) means no failures were found but privileged or manual checks remain (for example root-owned LuLu files, `pf` status, or FlClash TUN/relay state).
+2. **Backup, diff, and confirm before any write**: before installing apps, editing overrides, modifying `~/.claude/settings.json`, changing LuLu rules, installing `pf`, or restarting services, back up every target, show the exact diff or command, and obtain explicit user approval.
+3. **Never bypass macOS security controls**: never disable SIP, code signing, or TCC. LuLu's Network Extension approval in **System Settings → General → Login Items & Extensions** must be clicked by the human user.
 4. **Never expose secrets or private data**: never read, print, log, or commit API keys, auth tokens, proxy credentials, cookies, or subscription URLs.
 
-## Official Software Downloads & Homebrew Commands
+## Workflow
 
-Check whether each tool is already installed locally before suggesting installation. Install missing tools only after explicit user confirmation.
+1. **Audit.** Run `./scripts/audit_claude_ip.sh --offline`. Omit `--offline` for live probes, and add `--json` for structured output.
+2. **Choose the client.** Use the one the audit detects. Ask the user only if both apps are installed without `local.claude-egress.core.plist`, or if neither is installed. If the user has no preference, suggest Clash Party. If the audit reports `local.claude-egress.core.plist` without `FlClash.app`, resolve that first. From here on, pass `--client` explicitly.
+3. **Set up layers 1 to 3** by following the guide for that client:
+   - **Clash Party:** install missing tools after confirmation, apply `templates/clash-party-override.js` (or `.yaml`) and `templates/clash-party.pac`, merge the 6 proxy keys, then configure LuLu from `templates/lulu-rules.template.json`.
+   - **FlClash:** run `bash flclash/setup.sh check`, then `install`. The first `install` creates the node file and exits with code 4; run it again once the user has filled in the nodes. Then guide the user through picking a route, attaching the relay script to every profile, and running `sudo sh flclash/killswitch.sh install`.
+4. **Verify.** Run the audit without `--offline`, then open `https://ip.net.coffee/claude/` in a browser that uses `127.0.0.1:17896` (`Claude Browser.app` with FlClash). Make the nodes unavailable, or click **Block** with FlClash, and confirm that requests through the port fail. Never send a direct request to Claude. With FlClash, also run `sudo sh flclash/killswitch.sh status` and confirm rule mode, TUN, and the relay script.
+5. **Roll back** when asked, one layer at a time: [references/rollback-and-troubleshooting.md](references/rollback-and-troubleshooting.md) for Clash Party, or [references/flclash.md](references/flclash.md#roll-back) for FlClash.
 
-| Software | Homebrew Cask | Official Download / Release Page |
-|---|---|---|
-| **Clash Party** (formerly Mihomo Party) | `brew install --cask clash-party` | [mihomo-party-org/clash-party releases](https://github.com/mihomo-party-org/clash-party/releases) |
-| **LuLu Firewall** (Objective-See, v4.6.0+) | `brew install --cask lulu` | [objective-see.org/products/lulu.html](https://objective-see.org/products/lulu.html) · [GitHub Releases](https://github.com/objective-see/LuLu/releases) |
-| **Claude Desktop** | `brew install --cask claude` | [claude.com/download](https://claude.com/download) |
-| **Claude Code CLI** | `brew install --cask claude-code` | [claude.com/product/claude-code](https://claude.com/product/claude-code) |
+`claude remote-control` needs telemetry on, so skip the optional privacy flags if the user relies on it.
 
-Verification tools:
+## Switching Between Clients
 
-- Real browser egress check: open `https://ip.net.coffee/claude/` in a real browser to inspect egress IP, Trust Score, DNS resolution, WebRTC UDP, and IPv6 posture.
-- Optional third-party CLI diagnostic: `npx claude-leak-check` ([Ajax-1/claude-leak-check](https://github.com/Ajax-1/claude-leak-check)); review the versioned false-positive notes in [references/verification-and-false-positives.md](references/verification-and-false-positives.md) before acting on its warnings.
+Only one program can own `127.0.0.1:17896`, and the old protection must stay up until every Claude app is closed. If a step fails, keep the Claude apps closed or restore the old setup.
 
-> **Why not Proxifier?** Proxifier conflicts with Clash Party TUN mode, introduces redundant packet interception, and requires a paid license. LuLu v4.6.0+ passive mode is free, open-source, and enforces per-process fail-closed socket rules cleanly alongside Clash Party TUN mode.
-
-## Choose the Route
-
-If the user runs **FlClash** or asks for it, follow [references/flclash.md](references/flclash.md) instead of the Clash Party stages below. `flclash/setup.sh` sets up the dedicated core, menu bar selector, separate browser and CLI pinning; the FlClash override script and the pf firewall are guided steps. The guardrails above still apply. Do not install both routes: they use the same port.
-
-## Workflow Overview
-
-Execute these five stages in order:
-
-1. Read-Only Audit: run `./scripts/audit_claude_ip.sh` (add `--offline` if no network access, `--pac-file <path>` to audit a local PAC offline, or `--json` for structured output) to capture the baseline across installed apps (including optional `Claude Duet.app`), port `17896` (with loopback TCP fallback if macOS `netstat` returns empty output under Homebrew `python3`), local PAC (`http://127.0.0.1:10000/pac`), `~/.claude/settings.json`, optional privacy flags (`telemetry_env`), stale unlinked CLI binaries (`stale_versions`), LuLu active preferences/rules, Claude Desktop `main.log` (`[bootPreconnect]` / `ERR_INVALID_HANDLE`), and isolated live proxy probes (`curl -q --noproxy '' --proxy http://127.0.0.1:17896`).
-2. Software Check & Guided Install: identify missing apps from the table above, confirm with the user, and install via Homebrew Cask or official releases. If LuLu is newly installed, pause for the user to approve its Network Extension in System Settings.
-3. Four-Layer Fail-Closed Hardening: apply the templates in `templates/` with explicit user confirmation per layer:
-   - Layer 1 (Clash Party dedicated listener + `REJECT` fallback + fail-closed PAC): prefer `templates/clash-party-override.js` (primary JS Override with idempotent deduplication and placeholder/node validation) or `templates/clash-party-override.yaml` (`+listeners`/`+proxy-groups`/`+rules` prepend syntax) to bind `127.0.0.1:17896` (`udp: false`) to a `fallback` group ending in `REJECT`, block Claude/Aibo UDP/443 (QUIC), and route Anthropic domains, verification/telemetry domains, Claude processes, and WebRTC STUN ports (`3478`, `19302`) through that group while keeping non-Claude P2P STUN and other AI tools off the dedicated residential group. Pair with `templates/clash-party.pac` served on `http://127.0.0.1:10000/pac` so all 26 Anthropic, OAuth, verification, telemetry, compliance, and FCM endpoints return `PROXY 127.0.0.1:17896` with zero `DIRECT` fallback.
-   - Layer 2 (`~/.claude/settings.json` proxy pinning): merge the 6 proxy keys from `templates/claude-settings.env.json` (`HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`, `NO_PROXY`, `no_proxy` with IPv4/IPv6 loopback `localhost,127.0.0.1,::1` and no `*` or Anthropic domain bypasses). Note that higher-precedence managed/project/local settings or shell exports can override `~/.claude/settings.json`, and `claude remote-control` requires telemetry enabled (unset `DISABLE_TELEMETRY`, `DO_NOT_TRACK`, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` when using it).
-   - Layer 3 (LuLu v4.6.0+ passive mode): disable `allowLocalHost` (`allowLocalHost=false`), review global allowlists, set `passiveMode=true`, `passiveModeAction=0` (allow unmatched non-Claude apps without pop-up fatigue while explicit `*:* -> Block` rules lock down Claude), `passiveModeRules=0`, and configure `templates/lulu-rules.template.json` in the LuLu UI. Allow `127.0.0.1:17896` **and** `127.0.0.1:10000` (local PAC port; omitting `10000` under `allowLocalHost=false` causes Claude Desktop to fall back to `(direct)` and fail with `net::ERR_INVALID_HANDLE` / `-5`) ONLY for `com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, and (when installed) `com.anthropic.aibo.macOS`; allow ONLY `127.0.0.1:17896` for `com.anthropic.claude-code`; block `ShipIt`, `chrome_crashpad_handler`, and 2 directory fallbacks `*:*`.
-   - Layer 4 (fail-closed verification): confirm that when all configured Claude proxy nodes are unavailable, requests fail with no direct leak.
-4. Live Verification: re-run `./scripts/audit_claude_ip.sh`, open `https://ip.net.coffee/claude/` in a real browser, and cross-check any optional `npx claude-leak-check` output against versioned false-positive notes.
-5. Rollback: if any layer breaks connectivity or needs removal, restore from timestamped backups using the exact per-layer rollback steps.
+1. Quit Claude Desktop, Claude Duet (`Aibo`), and every Claude Code session.
+2. Prepare the new client's configuration while the old setup keeps running.
+3. Stop the old setup, then run `bash flclash/setup.sh check` to confirm that port `17896` is free:
+   - **Leaving Clash Party:** turn off its `17896` listener and PAC, and disable the strict LuLu Desktop rules.
+   - **Leaving FlClash:** run `bash flclash/setup.sh uninstall` (it must exit `0`), detach `flclash-relay.js`, and run `sudo sh flclash/killswitch.sh remove` if the user no longer wants the `pf` rules.
+4. Set up the new client and its firewall, then verify as in step 4 of the workflow.
+5. Reopen the Claude apps once the audit reports no failures and the manual checks pass.
 
 ## Bundled References & Templates
 
-- Four-layer setup, `codesign` verification, LuLu precedence, and FAQ: [references/architecture-and-layers.md](references/architecture-and-layers.md)
-- FlClash route (experimental): [references/flclash.md](references/flclash.md) and `flclash/`
-- iPhone Shadowrocket companion guide (Claude iOS & Claude Duet iOS, rule-level fail-closed boundary): [references/iphone-shadowrocket.md](references/iphone-shadowrocket.md)
+- Clash Party and LuLu setup, shared CLI settings, `codesign` checks, and FAQ: [references/architecture-and-layers.md](references/architecture-and-layers.md)
+- FlClash and `pf` setup, menu bar app, separate browser, and rollback: [references/flclash.md](references/flclash.md) and `flclash/`
+- iPhone Shadowrocket companion guide (rule-level fail-closed boundary): [references/iphone-shadowrocket.md](references/iphone-shadowrocket.md)
 - Live verification checklist, exit codes, and `claude-leak-check` false positives: [references/verification-and-false-positives.md](references/verification-and-false-positives.md)
-- Backup, rollback, and troubleshooting: [references/rollback-and-troubleshooting.md](references/rollback-and-troubleshooting.md)
-- Read-only audit script: `scripts/audit_claude_ip.sh` (run `--help` for flags, exit codes `0`/`1`/`2`/`3`, and sanitized JSON schema)
-- Generic templates: `templates/clash-party-override.js` (primary), `templates/clash-party-override.yaml` (`+key` prepend), `templates/clash-party.pac` (fail-closed local PAC on `127.0.0.1:10000`), `templates/claude-settings.env.json`, `templates/lulu-rules.template.json` (reference rule spec & audit baseline), `templates/shadowrocket-iphone.conf` (sanitized iPhone Shadowrocket companion config)
+- Clash Party rollback and troubleshooting: [references/rollback-and-troubleshooting.md](references/rollback-and-troubleshooting.md)
+- Read-only audit script: `scripts/audit_claude_ip.sh` (`--help` for flags including `--client auto|clash-party|flclash`, exit codes `0`/`1`/`2`/`3`, and `schemaVersion: 1` JSON schema)
+- Templates: `templates/clash-party-override.js` / `.yaml`, `templates/clash-party.pac`, `templates/claude-settings.env.json`, `templates/lulu-rules.template.json`, `templates/shadowrocket-iphone.conf`

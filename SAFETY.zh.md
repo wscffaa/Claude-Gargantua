@@ -12,8 +12,10 @@
 |---|---|---|
 | Clash Party 本地覆写（`clash-party-override.js` / `.yaml`） | 注入专用回环监听 `127.0.0.1:17896`、`REJECT` 兜底代理组与顶部 Claude/Aibo 路由规则 | 作为独立本地覆写保存，不篡改原有订阅配置 |
 | Clash Party 系统 PAC（`clash-party.pac`） | 在 `http://127.0.0.1:10000/pac` 将 18 个 Anthropic/OAuth/FCM/合规端点严格指向 `PROXY 127.0.0.1:17896` | 独立 PAC 模板，可在 Clash Party 系统代理中一键关闭 |
-| `~/.claude/settings.json` | 仅合并白名单内 6 个 `env` 代理键（`HTTP_PROXY`、`HTTPS_PROXY`、`http_proxy`、`https_proxy`、`NO_PROXY`、`no_proxy`） | 编辑前先生成时间戳备份（`~/.claude/settings.json.bak.<TIMESTAMP>`），保留所有其他键 |
-| LuLu v4.6.0+ 偏好与规则 | 配置 `passiveMode=true`、`passiveModeAction=0`、`passiveModeRules=0`、`allowLocalHost=false`、`useAllowList=false` 及 Anthropic `Q6L2SF6YDW` 签名规则 | 全部通过 LuLu 图形界面配置，并使用 LuLu 原生 Export Rules 备份 |
+| `~/.claude/settings.json` | 仅合并白名单内 6 个 `env` 代理键（`HTTP_PROXY`、`HTTPS_PROXY`、`http_proxy`、`https_proxy`、`NO_PROXY`、`no_proxy`） | Clash Party：编辑前人工备份。FlClash `setup.sh`：先把已有文件备份为 `~/.claude/settings.json.claude-egress-*.bak`，再一次性原子替换；安装期间文件若被改动，则停止且不写入 |
+| LuLu v4.6.0+ 偏好与规则（Clash Party） | 配置 `passiveMode=true`、`passiveModeAction=0`、`passiveModeRules=0`、`allowLocalHost=false`、`useAllowList=false` 及 Anthropic `Q6L2SF6YDW` 签名规则 | 全部通过 LuLu 图形界面配置，并使用 LuLu 原生 Export Rules 备份 |
+| FlClash 用户态文件（`flclash/setup.sh`） | 写入 `~/.config/claude-egress/`、`~/Library/LaunchAgents/local.claude-egress.core.plist`、`~/Library/LaunchAgents/local.claude-egress.menu.plist`、`~/Applications/Claude Route.app` 与 `~/Applications/Claude Browser.app` | 拒绝符号链接、硬链接、非本安装器所有的 plist 及非套接字 `control.sock`；校验单监听 `REJECT` 优先配置；替换前先做快照，恢复失败时保留快照。全程不用 `sudo` |
+| FlClash `pf` 防火墙（`flclash/killswitch.sh`） | 安装 `/Library/LaunchDaemons/local.claude-egress.killswitch.plist` 与 `/Library/Application Support/claude-egress/pf.rules`，并可能启用 `pf` | 须由用户本人加 `sudo` 执行；只有这些规则已生效且未被改动时，`status` 才算通过。`remove` 会删掉 daemon 与规则文件，但可能保留 `pf` 启用状态 |
 
 ## 绝不读取、打印、记录或修改的内容
 
@@ -32,7 +34,9 @@
 每一层均可独立撤回，不影响 macOS 其余网络功能：
 
 1. 第 1 层（Clash Party）：在 Clash Party 中解绑本地覆写并关闭系统代理 PAC，重载配置即可恢复。
-2. 第 2 层（`~/.claude/settings.json`）：从 `~/.claude/settings.json.bak.<TIMESTAMP>` 恢复，或仅删除 `env` 中上述 6 个代理键。
-3. 第 3 层（LuLu）：在 LuLu → **Rules** 中删除 Anthropic `Q6L2SF6YDW` 签名规则与 2 条目录兜底规则，按需恢复 `allowLocalHost`。
+2. 第 1 层（FlClash）：运行 `bash skills/claude-ip-shield/flclash/setup.sh uninstall`（须退出 `0` 确认旧核心已卸载并释放 `127.0.0.1:17896`；会移除两个 LaunchAgents、`Claude Route.app` 与 `Claude Browser.app`，保留 `~/.config/claude-egress/` 与 `settings.json` 代理键），并在 FlClash 中解绑 `flclash/flclash-relay.js`。
+3. 第 2 层（`~/.claude/settings.json`）：按三种备份情况处理——若生成了备份（如 FlClash 的 `settings.json.claude-egress-*.bak` 或 Clash Party 人工备份），先比对安装后的改动，只撤回那 6 个 `env` 代理键；若因首次创建文件而无备份，只删除这 6 个键（仅当没有其他内容时才删文件）；若因这 6 个键原本已锁定而无备份，请查找自己更早的备份或手动修改这 6 个键。
+4. 第 3 层（LuLu）：在 LuLu → **Rules** 中删除 Anthropic `Q6L2SF6YDW` 签名规则与 2 条目录兜底规则，按需恢复 `allowLocalHost`。
+5. 第 3 层（`pf`，FlClash）：运行 `sudo sh skills/claude-ip-shield/flclash/killswitch.sh remove`，删除 `/Library/LaunchDaemons/local.claude-egress.killswitch.plist` 与 `/Library/Application Support/claude-egress/pf.rules`，注意 `pf` 可能仍保持启用。
 
-完整分步回滚与排错命令详见 [skills/claude-ip-shield/references/rollback-and-troubleshooting.md](skills/claude-ip-shield/references/rollback-and-troubleshooting.md)。
+完整分步回滚与排错命令详见 [skills/claude-ip-shield/references/rollback-and-troubleshooting.md](skills/claude-ip-shield/references/rollback-and-troubleshooting.md)（Clash Party）与 [skills/claude-ip-shield/references/flclash.md](skills/claude-ip-shield/references/flclash.md)（FlClash）。

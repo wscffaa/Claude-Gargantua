@@ -59,29 +59,36 @@ function buildFailClosedProxies(candidates, availableProxyNames = null) {
 }
 
 function buildTopRules(groupName) {
+  // Reject UDP for every matched Claude process and domain before the group
+  // rules. mihomo skips a matched outbound that does not support UDP and keeps
+  // evaluating later rules (tunnel/tunnel.go), so UDP/443-only rules would let
+  // other matched UDP fall through to everyday proxy rules.
+  const matchers = [
+    "PROCESS-NAME,Claude",
+    "PROCESS-NAME,Claude Helper",
+    "PROCESS-NAME,Aibo",
+    "PROCESS-NAME,claude",
+    "PROCESS-NAME,claude.exe",
+    "PROCESS-PATH-REGEX,.*/Claude/claude-code/.*",
+    "DOMAIN-SUFFIX,anthropic.com",
+    "DOMAIN-SUFFIX,claude.ai",
+    "DOMAIN-SUFFIX,claude.com",
+    "DOMAIN-SUFFIX,claudeusercontent.com",
+    "DOMAIN-SUFFIX,claudemcpclient.com",
+    "DOMAIN-SUFFIX,claudemcpcontent.com",
+    "DOMAIN-SUFFIX,challenges.cloudflare.com",
+    "DOMAIN-SUFFIX,arkoselabs.com",
+    "DOMAIN-SUFFIX,datadoghq.com",
+    "DOMAIN-SUFFIX,statsig.com",
+    "DOMAIN-SUFFIX,statsigapi.net",
+    "DOMAIN-SUFFIX,growthbook.io",
+    "DOMAIN-SUFFIX,intercom.io",
+    "DOMAIN-SUFFIX,intercom.com",
+  ];
+
   return [
-    "AND,((PROCESS-NAME,Claude),(NETWORK,UDP),(DST-PORT,443)),REJECT",
-    "AND,((PROCESS-NAME,Aibo),(NETWORK,UDP),(DST-PORT,443)),REJECT",
-    `PROCESS-NAME,Claude,${groupName}`,
-    `PROCESS-NAME,Claude Helper,${groupName}`,
-    `PROCESS-NAME,Aibo,${groupName}`,
-    `PROCESS-NAME,claude,${groupName}`,
-    `PROCESS-NAME,claude.exe,${groupName}`,
-    `PROCESS-PATH-REGEX,.*/Claude/claude-code/.*,${groupName}`,
-    `DOMAIN-SUFFIX,anthropic.com,${groupName}`,
-    `DOMAIN-SUFFIX,claude.ai,${groupName}`,
-    `DOMAIN-SUFFIX,claude.com,${groupName}`,
-    `DOMAIN-SUFFIX,claudeusercontent.com,${groupName}`,
-    `DOMAIN-SUFFIX,claudemcpclient.com,${groupName}`,
-    `DOMAIN-SUFFIX,claudemcpcontent.com,${groupName}`,
-    `DOMAIN-SUFFIX,challenges.cloudflare.com,${groupName}`,
-    `DOMAIN-SUFFIX,arkoselabs.com,${groupName}`,
-    `DOMAIN-SUFFIX,datadoghq.com,${groupName}`,
-    `DOMAIN-SUFFIX,statsig.com,${groupName}`,
-    `DOMAIN-SUFFIX,statsigapi.net,${groupName}`,
-    `DOMAIN-SUFFIX,growthbook.io,${groupName}`,
-    `DOMAIN-SUFFIX,intercom.io,${groupName}`,
-    `DOMAIN-SUFFIX,intercom.com,${groupName}`,
+    ...matchers.map((matcher) => `AND,((NETWORK,UDP),(${matcher})),REJECT`),
+    ...matchers.map((matcher) => `${matcher},${groupName}`),
     `DST-PORT,3478,${groupName}`,
     `DST-PORT,19302,${groupName}`,
   ];

@@ -1,62 +1,94 @@
-# FlClash route (macOS, experimental)
+# FlClash Guide
 
-Use this route when the Mac runs FlClash instead of Clash Party. It keeps the same contract: Claude goes through `127.0.0.1:17896` or fails.
+> Contributed by [@lucasmen9527](https://github.com/lucasmen9527). The FlClash part has not been tested on real hardware by the maintainer. Public CI with pinned `mihomo` `v1.19.34` is configured but has not run yet.
+
+Use this guide when FlClash is your proxy client. The design is the same as with Clash Party: Claude leaves only through `127.0.0.1:17896`, or not at all. FlClash changes how traffic reaches that port (layer 1) and which firewall blocks the rest (layer 3).
 
 ```text
-Claude Code, Claude Browser ► 127.0.0.1:17896 ► dedicated core ► selected node or REJECT
-Other apps ► FlClash TUN ─┬─ Claude rules ► 127.0.0.1:17896
-                          └─ everything else ► current subscription
-Direct connections to Anthropic's published ranges ► blocked by pf
+Claude Code, Claude Browser ──────────────────────► 127.0.0.1:17896 ► dedicated core ► chosen node or REJECT
+Claude Desktop ► FlClash TUN ─┬─ Claude rules ────► 127.0.0.1:17896
+                              └─ everything else ─► your current subscription
 ```
 
-A second mihomo core owns the port, so switching the subscription, node or mode in FlClash does not change it.
+The port belongs to a second `mihomo` core that runs beside FlClash. Changing the subscription, node, or mode in FlClash does not affect it.
+
+> **Claude Desktop is protected only while FlClash is in rule mode, TUN is on, and `flclash-relay.js` is attached to the active profile.** Direct mode sends Desktop straight out, and `pf` then stops only Anthropic's published address ranges. Global mode, or a profile without the script, sends Desktop through your everyday nodes. Claude Code and Claude Browser use the port directly and are not affected.
+
+> **Do not use the strict LuLu rules for Claude Desktop from the Clash Party setup.** They allow only ports `17896` and `10000` on `127.0.0.1`, so they would block Desktop traffic that goes through TUN. The audit fails if it finds them.
+
+## Files
 
 | File in `flclash/` | Purpose |
 |---|---|
-| `setup.sh` | `check` (read-only), `install`, `uninstall`. Runs without sudo |
-| `egress.example.yaml` | Dedicated core: manual selection, `REJECT` first, no automatic failover, no `DIRECT` |
-| `ClaudeRoute.swift` | Menu bar selector: switch, block, measure and test routes |
-| `claude_browser.py` | Separate Chrome profile fixed to port 17896, with QUIC off and WebRTC UDP limited to the proxy |
-| `flclash-relay.js` | FlClash override that relays Claude traffic caught by TUN and rejects its UDP |
-| `killswitch.sh` | pf firewall: `install`, `status`, `remove`. Needs sudo |
+| `setup.sh` | `check` changes nothing. `install` and `uninstall` manage the core, both apps, and the CLI settings. Never needs `sudo` |
+| `egress.example.yaml` | Template for the core's node file |
+| `flclash-relay.js` | FlClash override script that sends Claude traffic to the port and rejects its UDP |
+| `killswitch.sh` | The `pf` firewall: `install`, `status`, `remove`. Needs `sudo` |
+| `ClaudeRoute.swift` | Menu bar app for choosing, testing, and blocking routes |
+| `claude_browser.py` | Separate Chrome profile fixed to the port, with QUIC off and WebRTC UDP limited to the proxy |
 
-## Agent procedure
+## Install
 
-Run the commands from the Skill directory.
+Run the commands from the Skill directory (`skills/claude-ip-shield/`). If Clash Party is installed, follow [Switch clients](#switch-clients) first.
 
-1. Run `bash flclash/setup.sh check`. It writes nothing. Offer to install missing tools (`brew install mihomo`, `xcode-select --install`). On a `conflict`, find out what owns port 17896 and let the user decide. Do not stop it yourself.
-2. Tell the user what `install` changes, and ask once for approval:
-   - `~/.config/claude-egress/` (private node file)
+1. **Check.** Run `bash flclash/setup.sh check`.
+   - `missing`: offer to install the tool, with `brew install mihomo` or `xcode-select --install`.
+   - `conflict`: another program uses port `17896`. Find out which one and let the user decide. Do not stop it yourself.
+   - `stopped`: the core from an earlier install is not listening. `install` restarts it.
+2. **Ask once for approval.** `install` writes:
+   - `~/.config/claude-egress/`, which holds the private node file, the last selected route, and the core's log
    - two LaunchAgents named `local.claude-egress.*`
-   - `Claude Route.app` and `Claude Browser.app` in `~/Applications`
-   - the six proxy keys in `~/.claude/settings.json`, after a timestamped backup
-3. Run `bash flclash/setup.sh install`. Exit code 4 means it only created the node file. Ask the user to fill in nodes they are authorized to use, in their own editor. Do not ask for credentials in chat, and do not print the file. Then run `install` again.
-4. Guide the user through the parts only they can do:
-   - Pick a route from the shield in the menu bar. A new install starts blocked.
-   - Add `flclash/flclash-relay.js` as an override script in FlClash, attach it to **every** profile, and use rule mode with TUN on. Do not edit FlClash's database.
-   - Run `sudo sh flclash/killswitch.sh install` in their terminal.
-5. Verify, then restart Claude Code.
+   - `Claude Route.app` in `~/Applications`, and `Claude Browser.app` if Chrome is installed
+   - the 6 proxy keys in `~/.claude/settings.json`, after backing up an existing file
+3. **Create the node file.** Run `bash flclash/setup.sh install`. The first run creates `~/.config/claude-egress/egress.yaml`, changes nothing else, and exits with code 4.
+4. **Fill in the nodes.** The user replaces the placeholders in their own editor, with nodes they are authorized to use. Do not ask for credentials in chat, and do not print the file. Keep `REJECT` first in the `claude-egress` group and list only nodes defined under `proxies`. Leave the listener, `external-controller-unix`, and `tun` as they are.
+5. **Install.** Run `bash flclash/setup.sh install` again. If it rejects the node file, it names the setting to fix. A new install starts on `REJECT`, so Claude is blocked until a route is chosen. A reinstall keeps the last selected route and prints it.
+6. **Finish by hand.** Only the user can do these steps:
+   - Pick a route from the shield in the menu bar.
+   - In FlClash, add `flclash/flclash-relay.js` as an override script, attach it to **every** profile, and use rule mode with TUN on. Do not edit FlClash's database.
+   - Run `sudo sh flclash/killswitch.sh install` in a terminal.
+7. **Verify** as described below, then restart Claude Code.
+
+### If an install fails
+
+`install` changes the Claude Code settings last, and only after the core owns the port and answers on it. If a step before that fails or is interrupted, it stops the new services and puts the previous apps and services back. If something cannot be put back, it keeps the snapshots and prints where they are. Fix the reported problem and run `install` again.
+
+If it stops because a service is loaded but its plist is missing, run `bash flclash/setup.sh uninstall` first.
 
 ## Verify
 
 ```sh
+./scripts/audit_claude_ip.sh --client flclash
 sudo sh flclash/killswitch.sh status
 curl -q -sS --noproxy '' --proxy http://127.0.0.1:17896 --max-time 8 -o /dev/null -w '%{http_code}\n' https://api.anthropic.com/v1/models
 ```
 
-An unauthenticated request through a healthy node normally returns 401. Click **Block** in the menu and repeat. The request must now fail. Never test by sending a direct request to Claude.
-
-`audit_claude_ip.sh` checks the Clash Party layout. Its listener and settings checks apply here. PAC and LuLu findings are expected if you do not use those layers.
+1. **Audit.** Exit code `3` is the best possible result here. The audit never uses `sudo` and cannot see `pf` or FlClash's mode, TUN, and scripts, so it always reports `flclash_runtime` as `unverified`. It must report no failures.
+2. **Firewall.** `status` exits `0` only if `pf` is enabled, outbound traffic reaches this script's rules, and those rules are unchanged. If your own `pf` rules make that unclear, it reports that it could not verify the firewall.
+3. **Route.** The `curl` request normally returns `401` through a working node. Click **Block** in the menu and repeat it: it must now fail. Then pick your route again. Never test by sending Claude a direct request.
+4. **Browser.** Open `https://ip.net.coffee/claude/` in `Claude Browser.app`. Your everyday browser takes a different exit, so its result says nothing about Claude's.
+5. **Claude Desktop.** Open Desktop and confirm in FlClash's connection list that its traffic goes to `claude-relay`.
 
 ## Limits
 
-- The relay needs FlClash rule mode. Global and direct modes skip it. Claude Code and Claude Browser are pinned to the port and unaffected.
-- Without the script attached, a profile sends Claude Desktop through its own nodes.
-- The firewall covers `160.79.104.0/23` and `2607:6bc0::/48`. It does not cover shared CDN or third-party addresses, and it allows every `utun` interface, including other VPNs.
-- The relay covers Claude's own domains. Shared verification and telemetry domains stay on the everyday route for unpinned apps.
-- LuLu and the PAC from the Skill remain optional extra layers for Claude Desktop.
-- The core is bound to the interface that was active at install time. After moving between Wi-Fi and Ethernet, change `interface-name` and the `#en0` suffixes in the node file, then run `install` again.
-- Claude Browser does not change its time zone or language. It prevents accidental direct connections and does not affect account or regional eligibility.
+- **Firewall:** the `pf` rules cover Anthropic's published inbound ranges `160.79.104.0/23`, `153.61.224.0/22`, and `2607:6bc0::/48` (checked 2026-12-27). They do not cover CDN or third-party addresses, and they allow every `utun` interface from 0 to 31, including other VPNs.
+- **Shared domains:** the relay script uses the same 6 process and path rules and 14 domain suffixes as Clash Party. Eight of those domains serve other apps too: `challenges.cloudflare.com`, `arkoselabs.com`, `datadoghq.com`, `statsig.com`, `statsigapi.net`, `growthbook.io`, `intercom.io`, and `intercom.com`. Their UDP is rejected for every app, and their TCP goes through the Claude route, so it fails while that route is blocked or the core is stopped.
+- **STUN ports:** the Clash Party rules for ports `3478` and `19302` are left out. The relay does not carry UDP, so `mihomo` would skip those rules anyway. UDP from the matched Claude processes is still rejected.
+- **Network changes:** the core is bound to the interface that was active when the node file was created. After moving between Wi-Fi and Ethernet, change `interface-name` and the `#en0` suffixes in the node file, then run `install` again.
+- **Browser:** Claude Browser does not change its time zone or language. It prevents accidental direct connections and has no effect on account or regional eligibility.
+
+## Switch clients
+
+Only one program can own the port, and the old protection must stay up until every Claude app is closed. If a step fails, keep the Claude apps closed or restore the old setup.
+
+1. Quit Claude Desktop, Claude Duet (`Aibo`), and every Claude Code session.
+2. Prepare the new client's configuration while the old setup keeps running.
+3. Stop the old setup:
+   - **Clash Party to FlClash:** turn off Clash Party's `17896` listener and PAC, and disable the strict LuLu rules for Claude Desktop.
+   - **FlClash to Clash Party:** follow [Roll back](#roll-back), but keep the 6 proxy keys, because Clash Party uses the same ones.
+4. Run `bash flclash/setup.sh check` and confirm that it reports port `17896` as free.
+5. Set up the new client and its firewall, then run `./scripts/audit_claude_ip.sh --client flclash` or `--client clash-party`. Name the client explicitly, because automatic detection can pick the wrong one while both apps are installed.
+6. Reopen the Claude apps once the audit reports no failures and the manual checks pass.
 
 ## Roll back
 
@@ -65,4 +97,11 @@ bash flclash/setup.sh uninstall
 sudo sh flclash/killswitch.sh remove
 ```
 
-Then detach the FlClash script and restore `~/.claude/settings.json` from its `.bak` copy. The node file and browser profile are kept.
+Then detach `flclash-relay.js` in FlClash. `uninstall` removes the services and both apps. If it cannot confirm that a service has stopped, it exits with an error and keeps the files, so you can run it again. `remove` deletes the `pf` rules but leaves `pf` itself enabled.
+
+Two things stay on purpose:
+
+- `~/.config/claude-egress/` and the browser profile, so that a reinstall keeps your nodes and route.
+- The 6 proxy keys in `~/.claude/settings.json`. Claude Code cannot connect until something serves the port again or you remove the keys.
+
+To remove the keys, delete only `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`, `NO_PROXY`, and `no_proxy` from `env`. If you had proxy settings before the install, copy their old values from `~/.claude/settings.json.claude-egress-*.bak`. Do not restore the whole backup, because that would undo later edits. There is no backup if the settings file did not exist or already had these 6 keys.

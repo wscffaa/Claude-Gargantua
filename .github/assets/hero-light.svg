@@ -1,4 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="920" height="200" viewBox="0 0 920 200">
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="92" viewBox="0 0 680 92">
+  <title>Claude-Gargantua</title>
   <defs>
     <linearGradient id="amberLight" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#D97706"/>
@@ -14,21 +15,14 @@
     </linearGradient>
   </defs>
 
-  <!-- Centered lockup: Gargantua black-hole emblem + wordmark -->
-  <g transform="translate(193, 40)">
-    <rect x="0" y="0" width="68" height="68" rx="18" fill="#0B0B10" stroke="url(#amberLight)" stroke-width="1.6"/>
-    <ellipse cx="34" cy="34" rx="26" ry="7.5" transform="rotate(-11 34 34)" fill="none" stroke="url(#diskLight)" stroke-width="3.2"/>
-    <circle cx="34" cy="34" r="15.5" fill="none" stroke="#F59E0B" stroke-width="2.4" stroke-opacity="0.95"/>
-    <circle cx="34" cy="34" r="12" fill="#040406" stroke="#FDE68A" stroke-width="1.1"/>
-    <path d="M 10 38.5 Q 34 33 58 29.5" fill="none" stroke="#FDE68A" stroke-width="2" stroke-linecap="round"/>
+  <!-- Compact centered lockup: black-hole emblem + wordmark -->
+  <g transform="translate(111, 16)">
+    <rect x="0" y="0" width="60" height="60" rx="16" fill="#0B0B10" stroke="url(#amberLight)" stroke-width="1.5"/>
+    <ellipse cx="30" cy="30" rx="23" ry="6.5" transform="rotate(-11 30 30)" fill="none" stroke="url(#diskLight)" stroke-width="2.8"/>
+    <circle cx="30" cy="30" r="13.5" fill="none" stroke="#F59E0B" stroke-width="2.2" stroke-opacity="0.95"/>
+    <circle cx="30" cy="30" r="10.5" fill="#040406" stroke="#FDE68A" stroke-width="1"/>
+    <path d="M 9 34 Q 30 29 51 26" fill="none" stroke="#FDE68A" stroke-width="1.8" stroke-linecap="round"/>
   </g>
 
-  <!-- Bold Wordmark -->
-  <text x="281" y="92" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="54" font-weight="700" letter-spacing="-1.2">Claude-Gargantua</text>
-
-  <!-- Golden amber horizon divider -->
-  <rect x="424" y="128" width="72" height="3" rx="1.5" fill="url(#amberLight)"/>
-
-  <!-- Tagline -->
-  <text x="460" y="164" text-anchor="middle" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20.5" font-weight="400">Light can't escape. Neither does your home IP.</text>
+  <text x="189" y="61" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="46" font-weight="700" letter-spacing="-1.1">Claude-Gargantua</text>
 </svg>
