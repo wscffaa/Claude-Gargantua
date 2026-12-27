@@ -71,7 +71,7 @@ macOS 上只有一套四层设计。你只需选一个代理客户端，防火�
 | 防火墙拦什么 | 列出的 Claude 应用在代理之外的所有流量 | 只拦发往 Anthropic 公布网段的直连 |
 | 是否需要 `sudo` | 不需要，但要在系统设置里批准 LuLu 扩展 | 需要，用来装 `pf` 规则 |
 | 独立浏览器 | 没有 | 可选，一个固定走这个端口的 Chrome 配置 |
-| 测试情况 | 维护者在自己的 Mac 上验证过 | **维护者尚未在真机上验证。** 由 [@lucasmen9527](https://github.com/lucasmen9527) 贡献；公开 CI 已配置，还没有运行过 |
+| 测试情况 | 维护者在自己的 Mac 上验证过 | **维护者尚未在真机上验证。** 由 [@lucasmen9527](https://github.com/lucasmen9527) 贡献；公开 CI 用模拟的节点和系统服务做自动测试 |
 | 指南 | [Clash Party + LuLu](skills/claude-ip-shield/references/architecture-and-layers.md) | [FlClash + pf](skills/claude-ip-shield/references/flclash.md) |
 
 > 用 FlClash 时，不要套用 Clash Party 方案里针对 Claude Desktop 的严格 LuLu 规则。FlClash 下 Desktop 通过 TUN 联网，会被这些规则直接拦死。

@@ -71,7 +71,7 @@ Keep the client you already use. If you use neither, take Clash Party: the maint
 | What the firewall blocks | Everything the listed Claude apps send outside the proxy | Direct traffic to Anthropic's published address ranges only |
 | `sudo` | Not needed; you approve the LuLu extension in System Settings | Needed for the `pf` rules |
 | Separate browser | Not included | Optional Chrome profile fixed to the port |
-| Tested | On the maintainer's Macs | **Not tested on real hardware by the maintainer.** Contributed by [@lucasmen9527](https://github.com/lucasmen9527); public CI is configured but has not run yet |
+| Tested | On the maintainer's Macs | **Not tested on real hardware by the maintainer.** Contributed by [@lucasmen9527](https://github.com/lucasmen9527); public CI tests it with simulated nodes and system services |
 | Guide | [Clash Party + LuLu](skills/claude-ip-shield/references/architecture-and-layers.md) | [FlClash + pf](skills/claude-ip-shield/references/flclash.md) |
 
 > Do not combine FlClash with the strict LuLu rules for Claude Desktop from the Clash Party setup. They would block Desktop, which reaches the network through TUN under FlClash.

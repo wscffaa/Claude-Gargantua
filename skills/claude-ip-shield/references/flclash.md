@@ -1,6 +1,6 @@
 # FlClash Guide
 
-> Contributed by [@lucasmen9527](https://github.com/lucasmen9527). The FlClash part has not been tested on real hardware by the maintainer. Public CI with pinned `mihomo` `v1.19.34` is configured but has not run yet.
+> Contributed by [@lucasmen9527](https://github.com/lucasmen9527). The FlClash part has not been tested on real hardware by the maintainer. Public CI runs its tests with pinned `mihomo` `v1.19.34`, simulated nodes, and a stand-in for `launchctl`.
 
 Use this guide when FlClash is your proxy client. The design is the same as with Clash Party: Claude leaves only through `127.0.0.1:17896`, or not at all. FlClash changes how traffic reaches that port (layer 1) and which firewall blocks the rest (layer 3).
 
