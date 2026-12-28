@@ -156,6 +156,8 @@ With LuLu, rules cover Claude Desktop, Claude Helper, Claude Duet (`Aibo`), and 
 
 Keep the general port separate from the Claude listener and review the first-party privacy controls. See [dual-listener migration](skills/claude-ip-shield/references/local-privacy.md#dual-listener-migration) and [the three web privacy controls](skills/claude-ip-shield/references/local-privacy.md#three-web-privacy-controls).
 
+The read-only audit checks for `umber-finch.bin` in extracted resource paths and the `Contents/Resources/app.asar` directory index without unpacking or modifying the app. See [the Desktop bundle check](skills/claude-ip-shield/references/local-privacy.md#preserve-the-official-macos-app).
+
 
 ## Quick Start
 

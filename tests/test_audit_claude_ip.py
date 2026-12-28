@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -389,7 +390,13 @@ else:
         if pass_lulu_rules:
             cmd.extend(["--lulu-rules", str(lulu_rules_override or self.lulu_rules_path)])
         cmd.extend(extra_args)
-        return subprocess.run(cmd, env=self.env(extra_env), capture_output=True, text=True, check=False)
+        return subprocess.run(cmd, env=self.env(extra_env), capture_output=True, text=True, check=False, timeout=15)
+
+
+def make_asar(toc: bytes) -> bytes:
+    padding = b"\0" * (-len(toc) % 4)
+    payload_size = 4 + len(toc) + len(padding)
+    return struct.pack("<IIII", 4, 4 + payload_size, payload_size, len(toc)) + toc + padding
 
 
 class TestAuditClaudeIp(unittest.TestCase):
@@ -729,6 +736,8 @@ class TestAuditClaudeIp(unittest.TestCase):
                     details = {"version": expected_version, "umberFinchPresent": present}
                     if version is None:
                         details["versionIssue"] = "invalid_plist"
+                    if present:
+                        details["umberFinchLocation"] = "Contents/Resources/umber-finch.bin"
                     self.assertEqual(check["details"], details)
                     if present:
                         self.assertIn("20.3155.2+", check["summary"])
@@ -760,12 +769,302 @@ class TestAuditClaudeIp(unittest.TestCase):
                         self.assertEqual(check["status"], "warn")
                         self.assertEqual(check["details"], {
                             "version": None, "umberFinchPresent": True, "versionIssue": "invalid_plist",
+                            "umberFinchLocation": "Contents/Resources/umber-finch.bin",
                         })
                     else:
                         self.assertIn("[WARN", res.stdout)
                         self.assertIn("Claude.app (version unavailable) includes umber-finch.bin", res.stdout)
                         self.assertIn("Info.plist could not be parsed", res.stdout)
                         self.assertIn("Overall: PASS", res.stdout)
+
+    def desktop_asar_fixture(self, tmp):
+        fx = AuditFixtureEnv(Path(tmp))
+        resources = fx.apps_dir / "Claude.app" / "Contents" / "Resources"
+        resources.mkdir(parents=True)
+        (resources.parent / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "20.3155.1"}))
+        return fx, resources / "app.asar"
+
+    def desktop_check_json(self, fx):
+        result = fx.run_audit("--offline", "--json")
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+        report = json.loads(result.stdout)
+        self.assertEqual((report["schemaVersion"], report["overall"]), (1, "pass"))
+        return result.stdout, next(c for c in report["checks"] if c["id"] == "claude_desktop_bundle")
+
+    def test_desktop_asar_embedded_module_warns_without_changing_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx, asar = self.desktop_asar_fixture(tmp)
+            module = {"size": 21, "offset": "0"}
+            toc = {"files": {"resources": {"files": {"umber-finch.bin": module, "fixture-private-entry": module}}}}
+            data = make_asar(json.dumps(toc).encode()) + b"fixture-private-bytes"
+            asar.write_bytes(data)
+            mtime = asar.stat().st_mtime_ns
+            location = "Contents/Resources/app.asar!/resources/umber-finch.bin"
+
+            result = fx.run_audit("--offline")
+            self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+            self.assertRegex(result.stdout, r"\[WARN\s*\] claude_desktop_bundle:")
+            self.assertIn(location, result.stdout)
+            output, check = self.desktop_check_json(fx)
+            self.assertEqual(check["status"], "warn")
+            self.assertIn(location, check["summary"])
+            self.assertEqual(check["details"], {
+                "version": "20.3155.1", "umberFinchPresent": True, "umberFinchLocation": location,
+            })
+            self.assertNotIn("fixture-private-", result.stdout + output)
+            self.assertNotIn(str(asar), result.stdout + output)
+            self.assertEqual(asar.read_bytes(), data)
+            self.assertEqual(asar.stat().st_mtime_ns, mtime)
+
+    def test_desktop_asar_through_symlink_passes_with_clean_toc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx, asar = self.desktop_asar_fixture(tmp)
+            target = asar.with_name("archive")
+            target.write_bytes(make_asar(b'{"files":{"resources":{"files":{"benign.js":{"size":0,"offset":"0"}}}}}'))
+            asar.symlink_to(target.name)
+
+            _, check = self.desktop_check_json(fx)
+            self.assertEqual(check["status"], "pass")
+            self.assertEqual(check["details"], {"version": "20.3155.1", "umberFinchPresent": False})
+
+    def test_desktop_asar_finds_nested_entry_without_exposing_parent_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx, asar = self.desktop_asar_fixture(tmp)
+            toc = b'{"files":{"resources":[],"unknown":{},"fixture-private-dir":' + b'{"files":{"next":' * 200
+            toc += b'{"files":{"umber-finch.bin":{"size":0,"offset":"0"}}}' + b'}}' * 201
+            asar.write_bytes(make_asar(toc))
+
+            output, check = self.desktop_check_json(fx)
+            self.assertEqual(check["status"], "warn")
+            self.assertTrue(check["details"]["umberFinchPresent"])
+            self.assertEqual(check["details"]["umberFinchLocation"],
+                             "Contents/Resources/app.asar (umber-finch.bin outside resources/)")
+            self.assertNotIn("fixture-private-dir", output)
+
+    def test_desktop_unpacked_module_warns_even_with_invalid_asar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx, asar = self.desktop_asar_fixture(tmp)
+            asar.write_bytes(b"invalid archive")
+            unpacked = asar.parent / "app.asar.unpacked" / "resources" / "umber-finch.bin"
+            unpacked.parent.mkdir(parents=True)
+            unpacked.write_bytes(b"fixture-private-module")
+
+            _, check = self.desktop_check_json(fx)
+            self.assertEqual(check["status"], "warn")
+            self.assertTrue(check["details"]["umberFinchPresent"])
+            self.assertEqual(check["details"]["umberFinchLocation"],
+                             "Contents/Resources/app.asar.unpacked/resources/umber-finch.bin")
+
+    def test_desktop_asar_bad_toc_warns(self):
+        toc = b'{"files":{}}'
+        # A valid 13-byte JSON string needs three bytes of Pickle padding.
+        padded = make_asar(toc + b" ")
+        _, pickle_size, payload_size, str_len = struct.unpack("<IIII", padded[:16])
+        body = padded[16:]
+        cases = {
+            "short_header": bytes(15),
+            "bad_header_size": struct.pack("<IIII", 8, pickle_size, payload_size, str_len) + body,
+            "empty_toc": struct.pack("<IIII", 4, 8, 4, 0),
+            "oversized_toc": make_asar(b" " * (16 * 1024 * 1024) + toc),
+            "truncated_toc": make_asar(toc)[:-1],
+            "short_payload_size": struct.pack("<IIII", 4, pickle_size - 1, payload_size - 1, str_len) + body,
+            "short_pickle_size": struct.pack("<IIII", 4, pickle_size - 1, payload_size, str_len) + body,
+            "malformed-header": struct.pack("<IIII", 4, 21, 16, len(toc)) + toc + b"\0",
+            "pickle-past-eof": struct.pack("<IIII", 4, 24, 20, len(toc)) + toc,
+            "missing-pickle-padding": padded[:-1],
+            "invalid_utf8": make_asar(b"\xff"),
+            "invalid_json": make_asar(b'{"files":'),
+            "non_json_constant": make_asar(b'{"files":{},"extra":NaN}'),
+            "array_root": make_asar(b"[]"),
+            "null_files": make_asar(b'{"files":null}'),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            fx, asar = self.desktop_asar_fixture(tmp)
+            asar.write_bytes(make_asar(toc))
+            _, check = self.desktop_check_json(fx)
+            self.assertEqual(check["status"], "pass")
+            for name, data in cases.items():
+                with self.subTest(case=name):
+                    asar.write_bytes(data)
+                    output, check = self.desktop_check_json(fx)
+                    self.assertEqual(check["status"], "warn")
+                    self.assertEqual(check["details"]["asarIssue"], "asar_unverified")
+                    self.assertFalse(check["details"]["umberFinchPresent"])
+                    self.assertNotIn(str(asar), output)
+
+    def test_desktop_asar_validates_directory_structure(self):
+        cases = (
+            ("empty-root", b'{"files":{}}', "pass"),
+            ("empty-resources", b'{"files":{"resources":{"files":{}}}}', "pass"),
+            ("valid-files-and-link", b'{"files":{"packed":{"size":0,"offset":"0"},'
+             b'"unpacked":{"unpacked":true},"link":{"link":"packed"}}}', "pass"),
+            ("malformed-directory", b'{"files":{"resources":{}}}', "warn"),
+            ("malformed-resources", b'{"files":{"resources":{"files":[]}}}', "warn"),
+            ("malformed-nested-directory", b'{"files":{"sub":{"files":{"inner":{"files":"bad"}}}}}', "warn"),
+            ("non-dictionary-entry", b'{"files":{"a":null}}', "warn"),
+            ("empty-link", b'{"files":{"a":{"link":""}}}', "warn"),
+            ("invalid-file-size", b'{"files":{"a":{"size":-1,"offset":"0"}}}', "warn"),
+            ("boolean-file-size", b'{"files":{"a":{"size":true,"offset":"0"}}}', "warn"),
+            ("missing-file-offset", b'{"files":{"a":{"size":0}}}', "warn"),
+            ("malformed-module-directory", b'{"files":{"resources":{"files":{"umber-finch.bin":{"files":[]}}}}}', "warn"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            fx, asar = self.desktop_asar_fixture(tmp)
+            for name, toc, status in cases:
+                with self.subTest(case=name):
+                    asar.write_bytes(make_asar(toc))
+                    _, check = self.desktop_check_json(fx)
+                    self.assertEqual(check["status"], status)
+                    self.assertFalse(check["details"]["umberFinchPresent"])
+                    self.assertEqual(check["details"].get("asarIssue"), "asar_unverified" if status == "warn" else None)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can traverse directories with mode 000")
+    def test_desktop_asar_resources_permission_denied_warns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx, asar = self.desktop_asar_fixture(tmp)
+            asar.write_bytes(make_asar(b'{"files":{"umber-finch.bin":{"size":0,"offset":"0"}}}'))
+            resources = asar.parent
+            mode = stat.S_IMODE(resources.stat().st_mode)
+            try:
+                resources.chmod(0)
+                with self.assertRaises(PermissionError):
+                    asar.lstat()
+                _, check = self.desktop_check_json(fx)
+                self.assertEqual(check["status"], "warn")
+                self.assertEqual(check["details"]["asarIssue"], "asar_unverified")
+                self.assertFalse(check["details"]["umberFinchPresent"])
+            finally:
+                resources.chmod(mode)
+
+    def test_desktop_asar_distinguishes_absent_and_non_directory_resources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx, asar = self.desktop_asar_fixture(tmp)
+            resources = asar.parent
+            resources.rmdir()
+            _, check = self.desktop_check_json(fx)
+            self.assertEqual(check["status"], "pass")
+            self.assertNotIn("asarIssue", check["details"])
+
+            resources.touch()
+            _, check = self.desktop_check_json(fx)
+            self.assertEqual(check["status"], "warn")
+            self.assertEqual(check["details"]["asarIssue"], "asar_unverified")
+
+    def test_desktop_asar_reads_only_header_and_toc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx, asar = self.desktop_asar_fixture(tmp)
+            toc = b'{"files":{}} '
+            asar.write_bytes(make_asar(toc) + b"fixture-archive-body")
+            trace = Path(tmp) / "asar-reads.json"
+            (Path(tmp) / "sitecustomize.py").write_text(textwrap.dedent("""\
+                import atexit
+                import io
+                import json
+                import os
+                from pathlib import Path
+
+                target = os.stat(os.environ["AUDIT_TEST_ASAR"])
+                trace = Path(os.environ["AUDIT_TEST_ASAR_TRACE"])
+                reads = []
+                fdopen = os.fdopen
+                raw_read = os.read
+                raw_pread = os.pread
+
+                def is_target(fd):
+                    opened = os.fstat(fd)
+                    return (opened.st_dev, opened.st_ino) == (target.st_dev, target.st_ino)
+
+                def traced_read(fd, size):
+                    if not is_target(fd):
+                        return raw_read(fd, size)
+                    offset = os.lseek(fd, 0, os.SEEK_CUR)
+                    data = raw_read(fd, size)
+                    reads.append((offset, size, len(data)))
+                    return data
+
+                def traced_pread(fd, size, offset):
+                    data = raw_pread(fd, size, offset)
+                    if is_target(fd):
+                        reads.append((offset, size, len(data)))
+                    return data
+
+                class TracedFile:
+                    def __init__(self, file):
+                        if not isinstance(file, io.FileIO):
+                            raise AssertionError("archive reads must be unbuffered")
+                        self.file = file
+                        self.fileno = file.fileno
+                        self.seek = file.seek
+
+                    def __enter__(self):
+                        self.file.__enter__()
+                        return self
+
+                    def __exit__(self, *args):
+                        return self.file.__exit__(*args)
+
+                    def read(self, size=-1):
+                        offset = self.file.tell()
+                        data = self.file.read(size)
+                        reads.append((offset, size, len(data)))
+                        return data
+
+                    def readinto(self, buffer):
+                        offset = self.file.tell()
+                        count = self.file.readinto(buffer)
+                        reads.append((offset, len(buffer), count))
+                        return count
+
+                def traced_fdopen(fd, *args, **kwargs):
+                    file = fdopen(fd, *args, **kwargs)
+                    if is_target(fd):
+                        return TracedFile(file)
+                    return file
+
+                os.fdopen = traced_fdopen
+                os.read = traced_read
+                os.pread = traced_pread
+                atexit.register(lambda: trace.write_text(json.dumps(reads), encoding="utf-8"))
+                """), encoding="utf-8")
+            result = fx.run_audit("--offline", "--json", extra_env={
+                "PYTHONPATH": tmp,
+                "PYTHONNOUSERSITE": "1",
+                "AUDIT_TEST_ASAR": str(asar),
+                "AUDIT_TEST_ASAR_TRACE": str(trace),
+            })
+            self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+            check = next(c for c in json.loads(result.stdout)["checks"] if c["id"] == "claude_desktop_bundle")
+            self.assertEqual(check["status"], "pass")
+            reads = json.loads(trace.read_text(encoding="utf-8"))
+            end = 16 + len(toc)
+            offset = 0
+            for start, requested, count in reads:
+                self.assertGreater(requested, 0, reads)
+                self.assertLessEqual(start + requested, end, reads)
+                self.assertEqual(start, offset, reads)
+                self.assertGreater(count, 0, reads)
+                offset += count
+            self.assertEqual(offset, end, reads)
+
+    def test_desktop_asar_nonregular_files_warn_without_blocking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx, asar = self.desktop_asar_fixture(tmp)
+            for name, create in (
+                ("fifo", os.mkfifo), ("directory", Path.mkdir),
+                ("device_symlink", lambda path: path.symlink_to(os.devnull)),
+                ("dangling_symlink", lambda path: path.symlink_to("missing")),
+            ):
+                with self.subTest(case=name):
+                    create(asar)
+                    result = fx.run_audit("--offline")
+                    self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+                    self.assertRegex(result.stdout, r"\[WARN\s*\] claude_desktop_bundle:")
+                    self.assertIn("app.asar directory index could not be verified", result.stdout)
+                    self.assertNotIn(str(asar), result.stdout)
+                    if name == "directory":
+                        asar.rmdir()
+                    else:
+                        asar.unlink()
 
     def test_sentry_cache_counts_only_and_stays_read_only(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -33,6 +33,8 @@
 
 2026 年 12 月 28 日，Anthropic 确认已在服务端停用与 `umber-finch.bin` 相关的 Desktop 测试。安装包检查确认 Windows `20.3155.2` 和 macOS universal `19.39161.8` 已移除该文件。同日另行核查的 `darwin/arm64` 20.x 更新源仍返回 `20.3155.1`。这些版本分别对应不同构建和更新源。审计发现文件时，关注官方 `darwin/arm64` `20.3155.2+` 更新，日常编码也可使用 Claude Code CLI。[Anthropic 回应](https://x.com/addyosmani/status/2137276318526148657)、[macOS universal 发布索引](https://downloads.claude.ai/releases/darwin/universal/RELEASES.json)、[Claude Desktop 更新说明](https://support.claude.com/en/articles/10065433-install-claude-desktop)
 
+`claude_desktop_bundle` 在解压资源路径和 `Contents/Resources/app.asar` 目录索引中查找 `umber-finch.bin`。审计只读取归档头和索引，跳过包内文件正文，应用保持原样。确认命中时，`details.umberFinchLocation` 给出相对于应用包的位置。未确认命中且资源路径或归档索引无法核验时，告警带有 `details.asarIssue: "asar_unverified"`。该告警中的 `umberFinchPresent: false` 表示结果尚未确定。这些告警沿用原有的退出状态和 JSON 格式。
+
 ## Sentry 缓存与 Duet 小组件
 
 Sentry 队列为 `[]` 时，持久化上下文仍可能存在。已观察到的版本中，`scope_v3.json` 最多保留 100 条近期面包屑，还可保存用户与指纹字段。审计只报告存在性与计数。若决定清理，先完全退出 Claude.app，再检查并一并清理 `~/Library/Application Support/Claude/sentry/` 下的 `scope_v3.json`、`dump-organizations.json` 和 `queue/`。重启后可再次审计，应用运行时可能重建这些文件。

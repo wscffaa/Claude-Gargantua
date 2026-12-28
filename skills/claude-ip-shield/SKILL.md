@@ -64,4 +64,5 @@ Only one program can own `127.0.0.1:17896`, and the old protection must stay up 
 - Local port migration, vendor signing, and privacy controls: [references/local-privacy.md](references/local-privacy.md#dual-listener-migration) · [中文](references/local-privacy.zh.md#dual-listener-migration)
 - Clash Party rollback and troubleshooting: [references/rollback-and-troubleshooting.md](references/rollback-and-troubleshooting.md)
 - Read-only audit script: `scripts/audit_claude_ip.sh` (`--help` for flags including `--client auto|clash-party|flclash`, exit codes `0`/`1`/`2`/`3`, and `schemaVersion: 1` JSON schema)
+- Desktop bundle audit: check extracted paths and the `Contents/Resources/app.asar` directory index for `umber-finch.bin` in place. An unverifiable index warns. The check requires no unpacking or app modifications.
 - Templates: `templates/clash-party-override.js` / `.yaml`, `templates/clash-party.pac`, `templates/claude-settings.env.json`, `templates/lulu-rules.template.json`, `templates/shadowrocket-iphone.conf`

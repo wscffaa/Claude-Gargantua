@@ -4,6 +4,12 @@ All notable changes to `Claude-Gargantua` (formerly `claude-ip-shield`) are docu
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-28
+
+### Fixed
+
+- Detect `umber-finch.bin` on disk and inside Claude Desktop's `app.asar` directory index. The read-only audit reports unverifiable indexes as warnings and preserves the existing JSON schema and exit codes.
+
 ## [1.5.0] - 2026-12-28
 
 ### Added

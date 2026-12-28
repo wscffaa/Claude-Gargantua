@@ -255,6 +255,7 @@ import re
 import shutil
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import unicodedata
@@ -288,6 +289,7 @@ PS_CMD = os.environ["AUDIT_PS_CMD_RESOLVED"]
 SENTRY_DIR = os.environ.get("AUDIT_SENTRY_DIR") or os.path.expanduser("~/Library/Application Support/Claude/sentry")
 DESKTOP_VERSION_RE = re.compile(r"[0-9]{1,10}(?:\.[0-9]{1,10}){0,3}")
 MAX_PRIVACY_FILE_BYTES = 4 * 1024 * 1024
+MAX_ASAR_TOC_BYTES = 16 * 1024 * 1024
 WIDGET_ID = "com.anthropic.aibo.macOS.widget"
 WIDGET_EXECUTABLE = "AiboDirectWidgetExtension"
 
@@ -701,13 +703,100 @@ def read_privacy_file(path):
         return data
 
 
+def is_asar_file_or_link(entry):
+    link = entry.get("link")
+    size = entry.get("size")
+    return ((isinstance(link, str) and bool(link))
+            or entry.get("unpacked") is True
+            or (type(size) is int and size >= 0 and "offset" in entry))
+
+
+def is_umber_finch_entry(entries):
+    entry = entries.get("umber-finch.bin") if isinstance(entries, dict) else None
+    if not isinstance(entry, dict):
+        return False
+    if "files" in entry:
+        return isinstance(entry["files"], dict)
+    return is_asar_file_or_link(entry)
+
+
+def reject_asar_constant(_value):
+    raise ValueError("non-JSON constant in ASAR TOC")
+
+
+def find_asar_umber_finch(path):
+    """Return a fixed, bundle-relative location hint from the ASAR index."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    # Unbuffered reads keep the kernel read boundary at the end of the TOC.
+    with os.fdopen(fd, "rb", buffering=0) as fh:
+        file_stat = os.fstat(fh.fileno())
+        if not stat.S_ISREG(file_stat.st_mode):
+            raise ValueError("not a regular ASAR file")
+        raw16 = fh.read(16)
+        if len(raw16) != 16:
+            raise ValueError("truncated ASAR header")
+        header_data_size, pickle_size, payload_size, str_len = struct.unpack("<IIII", raw16)
+        aligned_str_len = (str_len + 3) & ~3
+        if (header_data_size != 4 or not 0 < str_len <= MAX_ASAR_TOC_BYTES
+                or payload_size < 4 + aligned_str_len or pickle_size != 4 + payload_size
+                or 16 + str_len > file_stat.st_size or 8 + pickle_size > file_stat.st_size):
+            raise ValueError("invalid ASAR header sizes")
+
+        toc = bytearray(str_len)
+        remaining = memoryview(toc)
+        while remaining:
+            read = fh.readinto(remaining)
+            if not read:
+                raise ValueError("truncated ASAR TOC")
+            remaining = remaining[read:]
+
+    tree = json.loads(toc.decode("utf-8"), parse_constant=reject_asar_constant)
+    files = tree.get("files") if isinstance(tree, dict) else None
+    if not isinstance(files, dict):
+        raise ValueError("invalid ASAR root")
+    resources = files.get("resources")
+    if isinstance(resources, dict) and is_umber_finch_entry(resources.get("files")):
+        return "Contents/Resources/app.asar!/resources/umber-finch.bin"
+
+    pending = [files]
+    malformed = False
+    while pending:
+        entries = pending.pop()
+        if is_umber_finch_entry(entries):
+            return "Contents/Resources/app.asar (umber-finch.bin outside resources/)"
+        for entry in entries.values():
+            if not isinstance(entry, dict):
+                malformed = True
+            elif "files" in entry:
+                children = entry["files"]
+                if isinstance(children, dict):
+                    pending.append(children)
+                else:
+                    malformed = True
+            elif not is_asar_file_or_link(entry):
+                malformed = True
+    if malformed:
+        raise ValueError("invalid ASAR directory structure")
+    return None
+
+
+def bundle_entry_exists(path):
+    """Confirm a directory entry without following its final symlink."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def check_desktop_bundle():
-    contents = os.path.join(APPS_DIR, "Claude.app", "Contents")
+    bundle = os.path.join(APPS_DIR, "Claude.app")
+    contents = os.path.join(bundle, "Contents")
     if not (sys.platform == "darwin" or os.environ.get("AUDIT_APPS_DIR")):
         add_check("claude_desktop_bundle", "skip", "Claude Desktop bundle check is macOS-only",
                   {"reason": "unsupported_platform"})
         return
-    if not os.path.isdir(os.path.dirname(contents)):
+    if not os.path.isdir(bundle):
         add_check("claude_desktop_bundle", "skip", "Claude.app was not found", {"reason": "app_not_found"})
         return
 
@@ -735,21 +824,57 @@ def check_desktop_bundle():
                 version = value
                 break
 
-    module_present = os.path.lexists(os.path.join(contents, "Resources", "umber-finch.bin"))
-    details = {"version": version, "umberFinchPresent": module_present}
+    disk_locations = (
+        "Contents/Resources/umber-finch.bin",
+        "Contents/Resources/app.asar.unpacked/resources/umber-finch.bin",
+    )
+    module_location = None
+    disk_unverified = False
+    for path in disk_locations:
+        try:
+            if bundle_entry_exists(os.path.join(bundle, path)):
+                module_location = path
+                break
+        except NotADirectoryError:
+            # An extracted path cannot contain the module in this case.
+            # The direct ASAR probe below checks for a broken Resources path.
+            continue
+        except OSError:
+            disk_unverified = True
+
+    asar_unverified = False
+    asar_path = os.path.join(contents, "Resources", "app.asar")
+    if module_location is None:
+        try:
+            if bundle_entry_exists(asar_path):
+                module_location = find_asar_umber_finch(asar_path)
+        except (OSError, ValueError, RecursionError):
+            asar_unverified = True
+
+    details = {"version": version, "umberFinchPresent": module_location is not None}
     issue_summary = {
         "invalid_plist": "Claude.app Info.plist could not be parsed.",
         "unreadable_plist": "Claude.app Info.plist could not be read.",
     }.get(plist_issue)
     if plist_issue:
         details["versionIssue"] = plist_issue
-    if module_present:
+    if module_location is not None:
+        details["umberFinchLocation"] = module_location
         add_check(
             "claude_desktop_bundle", "warn",
-            f"Claude.app {version or '(version unavailable)'} includes umber-finch.bin. "
+            f"Claude.app {version or '(version unavailable)'} includes umber-finch.bin at {module_location}. "
             + (f"{issue_summary} " if issue_summary else "")
             + "The vendor disabled the test and removed the component in Windows 20.3155.2 and macOS universal 19.39161.8. "
             "Check for an official darwin/arm64 20.3155.2+ update or use Claude Code CLI for routine coding.",
+            details,
+        )
+    elif asar_unverified or disk_unverified:
+        details["asarIssue"] = "asar_unverified"
+        summary = ("Claude.app Contents/Resources/app.asar directory index could not be verified."
+                   if asar_unverified else "Claude.app extracted resource paths could not be verified.")
+        add_check(
+            "claude_desktop_bundle", "warn",
+            summary + (f" {issue_summary}" if issue_summary else ""),
             details,
         )
     elif issue_summary:

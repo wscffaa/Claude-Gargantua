@@ -156,6 +156,8 @@ macOS 上只有一套四层设计。你只需选一个代理客户端，防火�
 
 将通用端口与 Claude 专用口分开，并核对官方隐私设置。见[双监听迁移](skills/claude-ip-shield/references/local-privacy.zh.md#dual-listener-migration)与[网页端三项隐私设置](skills/claude-ip-shield/references/local-privacy.zh.md#three-web-privacy-controls)。
 
+只读审计在解压资源路径和 `Contents/Resources/app.asar` 目录索引中查找 `umber-finch.bin`，无需解包或修改应用。见 [Desktop 应用包检查](skills/claude-ip-shield/references/local-privacy.zh.md#preserve-the-official-macos-app)。
+
 
 ## 快速开始
 
