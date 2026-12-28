@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import os
 import plistlib
@@ -6,6 +8,7 @@ import socket
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -223,6 +226,10 @@ class AuditFixtureEnv:
         self.scutil_stub = self.bin_dir / "scutil-stub"
         self.set_scutil_pac(enabled=True)
 
+        self.sentry_dir = tmp_dir / "sentry"
+        self.pluginkit_stub = make_executable(self.bin_dir / "pluginkit-stub", "#!/bin/sh\nexit 0\n")
+        self.ps_stub = make_executable(self.bin_dir / "ps-stub", "#!/bin/sh\nexit 0\n")
+
         self.curl_stub = self.bin_dir / "curl-stub"
         self.set_curl_ok()
 
@@ -345,6 +352,9 @@ else:
         merged["AUDIT_NETSTAT_CMD"] = str(self.netstat_stub)
         merged["AUDIT_CURL_CMD"] = str(self.curl_stub)
         merged["AUDIT_SCUTIL_CMD"] = str(self.scutil_stub)
+        merged["AUDIT_SENTRY_DIR"] = str(self.sentry_dir)
+        merged["AUDIT_PLUGINKIT_CMD"] = str(self.pluginkit_stub)
+        merged["AUDIT_PS_CMD"] = str(self.ps_stub)
         merged["AUDIT_FLCLASH_CORE_PLIST"] = str(self.flclash_core_plist_path)
         if extra_env:
             merged.update(extra_env)
@@ -417,7 +427,7 @@ class TestAuditClaudeIp(unittest.TestCase):
             self.assertTrue(data_off["offline"])
             self.assertEqual(data_off["counts"]["fail"], 0)
             self.assertEqual(data_off["counts"]["unverified"], 0)
-            self.assertEqual(data_off["counts"]["skip"], 5)
+            self.assertEqual(data_off["counts"]["skip"], 8)
 
             res_on = fx.run_audit(
                 "--json",
@@ -427,7 +437,7 @@ class TestAuditClaudeIp(unittest.TestCase):
             data_on = json.loads(res_on.stdout)
             self.assertEqual(data_on["overall"], "pass")
             self.assertEqual(data_on["counts"]["fail"], 0)
-            self.assertEqual(data_on["counts"]["skip"], 1)
+            self.assertEqual(data_on["counts"]["skip"], 4)
             self.assertNotIn("198.51.100.42", res_on.stdout)
 
             make_executable(fx.curl_stub, "#!/usr/bin/env sh\nexit 7\n")
@@ -625,6 +635,217 @@ class TestAuditClaudeIp(unittest.TestCase):
             chk_shell = next(c for c in json.loads(res_shell.stdout)["checks"] if c["id"] == "listener")
             self.assertEqual(chk_shell["status"], "pass")
             self.assertTrue(chk_shell["details"].get("listening"))
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS system netstat path")
+    def test_system_netstat_precedes_shadowing_path_without_sbin(self):
+        with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen(1)
+            fx = AuditFixtureEnv(Path(tmp), port=sock.getsockname()[1])
+            make_executable(fx.bin_dir / "netstat", "#!/bin/sh\nexit 42\n")
+            res = fx.run_audit("--offline", "--json", extra_env={
+                "AUDIT_NETSTAT_CMD": "",
+                "PATH": f"{fx.bin_dir}:/opt/homebrew/bin:/usr/bin:/bin",
+            })
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            listener = next(c for c in json.loads(res.stdout)["checks"] if c["id"] == "listener")
+            # The system binary can still return empty stdout under a Homebrew
+            # interpreter. Exit 42 from the shadow would fail before the fallback.
+            self.assertIn(listener["details"]["method"], ("netstat", "tcp_connect_fallback"))
+
+    def test_default_proxy_ports_warn_without_repeating_dedicated_port(self):
+        for port, dedicated_is_default in ((17896, False), (7891, True)):
+            with self.subTest(port=port), tempfile.TemporaryDirectory() as tmp:
+                fx = AuditFixtureEnv(Path(tmp), port=port)
+                listed = (
+                    f"tcp4 0 0 127.0.0.1.{port} *.* LISTEN",
+                    "tcp6 0 0 ::1.7890 *.* LISTEN",
+                    "tcp6 0 0 :::7892 :::* LISTEN",
+                    "tcp 0 0 0.0.0.0:7893 0.0.0.0:* LISTEN",
+                    "tcp4 0 0 *.7897 *.* LISTEN",
+                    "tcp 0 0 127.0.0.1:1080 0.0.0.0:* LISTEN",
+                    "tcp 0 0 127.0.0.1:10808 0.0.0.0:* LISTEN",
+                    "tcp4 0 0 127.0.0.1.10809 *.* LISTEN",
+                    "tcp4 0 0 127.0.0.1.78900 *.* LISTEN",
+                    "tcp4 0 0 127.0.0.1.78901 *.* LISTEN",
+                    "tcp4 0 0 127.0.0.1.8080 127.0.0.1.7891 ESTABLISHED",
+                    "udp4 0 0 127.0.0.1.7891 *.*",
+                )
+                body = "\n".join(listed)
+                make_executable(fx.netstat_stub, f"#!/bin/sh\ncat <<'EOF'\n{body}\nEOF\n")
+                res = fx.run_audit("--offline", "--json")
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                report = json.loads(res.stdout)
+                self.assertEqual(report["overall"], "pass")
+                check = next(c for c in report["checks"] if c["id"] == "default_proxy_ports")
+                self.assertEqual(check["status"], "warn")
+                self.assertEqual(check["details"], {
+                    "listeningPorts": [1080, 7890, 7892, 7893, 7897, 10808, 10809],
+                    "dedicatedIsDefault": dedicated_is_default,
+                })
+                self.assertIn("17890", check["summary"])
+                self.assertNotIn("0.0.0.0", res.stdout)
+                if dedicated_is_default:
+                    self.assertEqual(check["summary"].count(str(port)), 1)
+
+    def test_default_proxy_ports_pass_or_skip_without_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            self.assertEqual(next(c for c in json.loads(fx.run_audit("--offline", "--json").stdout)["checks"]
+                                  if c["id"] == "default_proxy_ports")["status"], "pass")
+            make_executable(fx.netstat_stub, "#!/bin/sh\nexit 42\n")
+            check = next(c for c in json.loads(fx.run_audit("--offline", "--json").stdout)["checks"]
+                         if c["id"] == "default_proxy_ports")
+            self.assertEqual((check["status"], check["details"]["reason"]), ("skip", "error"))
+
+    def test_desktop_bundle_version_module_and_invalid_plist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            contents = fx.apps_dir / "Claude.app" / "Contents"
+            resources = contents / "Resources"
+            resources.mkdir(parents=True)
+            info = contents / "Info.plist"
+            module = resources / "umber-finch.bin"
+            binary = b"fixture-binary-payload"
+            module.write_bytes(binary)
+            for version, expected_status, expected_version, present in (
+                ("20.3155.1", "warn", "20.3155.1", True),
+                ("fixture-version-content", "warn", None, True),
+                (None, "warn", None, True),
+                ("19.39161.8", "pass", "19.39161.8", False),
+            ):
+                with self.subTest(version=version):
+                    if version is None:
+                        info.write_bytes(b"<?xml version='1.0'?><plist>fixture-malformed-plist")
+                    else:
+                        info.write_bytes(plistlib.dumps({"CFBundleShortVersionString": version, "Extra": "fixture-plist-content"},
+                                                         fmt=plistlib.FMT_BINARY))
+                    if not present:
+                        module.unlink()
+                    res = fx.run_audit("--offline", "--json")
+                    self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                    check = next(c for c in json.loads(res.stdout)["checks"] if c["id"] == "claude_desktop_bundle")
+                    self.assertEqual(check["status"], expected_status)
+                    details = {"version": expected_version, "umberFinchPresent": present}
+                    if version is None:
+                        details["versionIssue"] = "invalid_plist"
+                    self.assertEqual(check["details"], details)
+                    if present:
+                        self.assertIn("20.3155.2+", check["summary"])
+                        self.assertEqual(module.read_bytes(), binary)
+                    self.assertNotIn("fixture-", res.stdout + res.stderr)
+
+    def test_well_formed_plist_with_invalid_date_preserves_audit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            contents = fx.apps_dir / "Claude.app" / "Contents"
+            resources = contents / "Resources"
+            resources.mkdir(parents=True)
+            (contents / "Info.plist").write_bytes(
+                b'<?xml version="1.0" encoding="UTF-8"?>\n'
+                b'<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>20.3155.1</string>'
+                b'<key>FixtureDate</key><date>invalid</date></dict></plist>'
+            )
+            (resources / "umber-finch.bin").touch()
+            for flags in (("--offline",), ("--offline", "--json")):
+                with self.subTest(flags=flags):
+                    res = fx.run_audit(*flags)
+                    self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                    self.assertEqual(res.stderr, "")
+                    self.assertNotIn("FixtureDate", res.stdout)
+                    if "--json" in flags:
+                        report = json.loads(res.stdout)
+                        self.assertEqual(report["overall"], "pass")
+                        check = next(c for c in report["checks"] if c["id"] == "claude_desktop_bundle")
+                        self.assertEqual(check["status"], "warn")
+                        self.assertEqual(check["details"], {
+                            "version": None, "umberFinchPresent": True, "versionIssue": "invalid_plist",
+                        })
+                    else:
+                        self.assertIn("[WARN", res.stdout)
+                        self.assertIn("Claude.app (version unavailable) includes umber-finch.bin", res.stdout)
+                        self.assertIn("Info.plist could not be parsed", res.stdout)
+                        self.assertIn("Overall: PASS", res.stdout)
+
+    def test_sentry_cache_counts_only_and_stays_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            queue = fx.sentry_dir / "queue" / "queue-v2.json"
+            queue.parent.mkdir(parents=True)
+            scope = fx.sentry_dir / "scope_v3.json"
+            org = fx.sentry_dir / "dump-organizations.json"
+            scope_content = {
+                "scope": {
+                    "breadcrumbs": [{"message": "fixture-breadcrumb"}] * 100,
+                    "user": {"email": "fixture-email@example.invalid", "id": "fixture-id"},
+                    "fingerprint": ["fixture-fingerprint"],
+                }
+            }
+
+            def inspect(expected_status, queued, crumbs, present):
+                for args in (("--json",), ()):
+                    res = fx.run_audit("--offline", *args)
+                    self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                    self.assertNotIn("fixture-", res.stdout + res.stderr)
+                    if not args and expected_status == "warn" and crumbs is not None:
+                        self.assertIn(f"scope breadcrumbs: {crumbs}", res.stdout)
+                    if args:
+                        check = next(c for c in json.loads(res.stdout)["checks"] if c["id"] == "claude_sentry_cache")
+                        self.assertEqual(check["status"], expected_status)
+                        self.assertEqual((check["details"]["queueEntries"], check["details"]["breadcrumbs"],
+                                          check["details"]["organizationsPresent"]), (queued, crumbs, present))
+
+            for empty in ("", "  \n[  ]\n"):
+                queue.write_text(empty, encoding="utf-8")
+                inspect("pass", 0, None, False)
+            scope.write_text(json.dumps(scope_content), encoding="utf-8")
+            inspect("warn", 0, 100, False)
+            queue.write_text(json.dumps([{"body": "fixture-queued-body"}]), encoding="utf-8")
+            org.write_text("fixture-org-name", encoding="utf-8")
+            before = {file: (file.read_bytes(), file.stat().st_mtime_ns) for file in (queue, scope, org)}
+            inspect("warn", 1, 100, True)
+            self.assertEqual({file: (file.read_bytes(), file.stat().st_mtime_ns) for file in before}, before)
+            scope.unlink()
+            org.unlink()
+            inspect("warn", 1, None, False)
+            queue.write_text("fixture-malformed-payload", encoding="utf-8")
+            inspect("warn", None, None, False)
+            queue.unlink()
+            org.write_text("fixture-org-name", encoding="utf-8")
+            inspect("warn", None, None, True)
+            org.unlink()
+            inspect("pass", None, None, False)
+
+    def test_duet_widget_election_and_process_use_read_only_queries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            (fx.apps_dir / "Claude Duet.app").mkdir()
+            fx.write_lulu_rules(default_valid_lulu_rule_specs(fx.root, include_duet=True))
+            ident = "com.anthropic.aibo.macOS.widget"
+            for tag, process, expected in (
+                ("+", "unrelated", "warn"),
+                ("", "unrelated", "warn"),
+                ("-", "/fixture-private/AiboDirectWidgetExtension", "warn"),
+                ("-", "/fixture-private/AiboDirectWidgetExtension-helper", "pass"),
+                ("?", "unrelated", "skip"),
+            ):
+                with self.subTest(tag=tag, process=process):
+                    make_executable(
+                        fx.pluginkit_stub, f"#!/bin/sh\n[ \"$*\" = '-m -i {ident}' ] || exit 42\n"
+                        f"printf '%s\\n' '{tag}    {ident}(1)'\n",
+                    )
+                    make_executable(fx.ps_stub, f"#!/bin/sh\n[ \"$*\" = '-axo comm=' ] || exit 42\n"
+                                    f"printf '%s\\n' '{process}'\n")
+                    res = fx.run_audit("--offline", "--json")
+                    self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                    check = next(c for c in json.loads(res.stdout)["checks"] if c["id"] == "claude_duet_widget")
+                    self.assertEqual(check["status"], expected)
+                    self.assertNotIn("fixture-private", res.stdout + res.stderr)
+                    if expected == "warn":
+                        self.assertIn(f"pluginkit -e ignore -i {ident}", check["summary"])
+                        self.assertIn(f"pluginkit -e default -i {ident}", check["summary"])
+                        self.assertIn("use election explicitly enables", check["summary"])
+                        self.assertIn("codesign --verify --strict", check["summary"])
 
     def test_lulu_native_devid_conflicts_global_allowlist_and_static_json_rejection(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -835,43 +1056,14 @@ class TestAuditClaudeIp(unittest.TestCase):
             "PROCESS-NAME,claude",
             "PROCESS-NAME,claude.exe",
             "PROCESS-PATH-REGEX,.*/Claude/claude-code/.*",
-            "DOMAIN-SUFFIX,anthropic.com",
-            "DOMAIN-SUFFIX,claude.ai",
-            "DOMAIN-SUFFIX,claude.com",
-            "DOMAIN-SUFFIX,claudeusercontent.com",
-            "DOMAIN-SUFFIX,claudemcpclient.com",
-            "DOMAIN-SUFFIX,claudemcpcontent.com",
-            "DOMAIN-SUFFIX,challenges.cloudflare.com",
-            "DOMAIN-SUFFIX,arkoselabs.com",
-            "DOMAIN-SUFFIX,datadoghq.com",
-            "DOMAIN-SUFFIX,statsig.com",
-            "DOMAIN-SUFFIX,statsigapi.net",
-            "DOMAIN-SUFFIX,growthbook.io",
-            "DOMAIN-SUFFIX,intercom.io",
-            "DOMAIN-SUFFIX,intercom.com",
-        ]
-        self.assertEqual(merged_rules[0], "AND,((NETWORK,UDP),(PROCESS-NAME,Claude)),REJECT")
+        ] + [f"DOMAIN-SUFFIX,{host}" for host in self.pac_domains()]
         self.assertEqual(merged_rules[-1], "MATCH,DefaultProxy")
-        first_group_idx = next(i for i, r in enumerate(sections["+rules"]) if r.endswith(",<YOUR_CLAUDE_FAIL_CLOSED_GROUP>"))
+        first_group_idx = sections["+rules"].index(yaml_group_rules[0])
+        self.assertEqual(len(yaml_group_rules), len(expected_matchers))
         self.assertEqual(len(yaml_udp_rules), len(expected_matchers))
         for matcher in expected_matchers:
             udp_rule = f"AND,((NETWORK,UDP),({matcher})),REJECT"
-            self.assertIn(udp_rule, sections["+rules"])
             self.assertLess(sections["+rules"].index(udp_rule), first_group_idx)
-        for port_rule in ("DST-PORT,3478", "DST-PORT,19302"):
-            self.assertNotIn(f"AND,((NETWORK,UDP),({port_rule})),REJECT", sections["+rules"])
-        self.assertEqual(len(yaml_group_rules), len(expected_matchers) + 2)
-        for extra_domain in (
-            "challenges.cloudflare.com",
-            "arkoselabs.com",
-            "datadoghq.com",
-            "statsig.com",
-            "statsigapi.net",
-            "growthbook.io",
-            "intercom.io",
-            "intercom.com",
-        ):
-            self.assertIn(f"DOMAIN-SUFFIX,{extra_domain},<YOUR_CLAUDE_FAIL_CLOSED_GROUP>", sections["+rules"])
 
         # 2. JS Override: placeholders, empty proxies without providers, with providers, unknown node, lockdown, idempotency
         js_path = TEMPLATES_DIR / "clash-party-override.js"
@@ -894,24 +1086,24 @@ assert.throws(() => main(sample), /unreplaced placeholder/i);
 
 // Missing or empty static config.proxies MUST throw even when proxy-providers is present (P2-1-Nit)
 assert.throws(
-  () => main({{ rules: [] }}, {{ group: 'Claude-Shield', proxies: ['NodeA'] }}),
+  () => main({{ rules: [] }}, {{ group: 'Claude-Shield', proxies: ['NodeA', 'NodeB'] }}),
   /static config\\.proxies is missing or empty/i
 );
 assert.throws(
-  () => main({{ proxies: [], rules: [] }}, {{ group: 'Claude-Shield', proxies: ['NodeA'] }}),
+  () => main({{ proxies: [], rules: [] }}, {{ group: 'Claude-Shield', proxies: ['NodeA', 'NodeB'] }}),
   /static config\\.proxies is missing or empty/i
 );
 assert.throws(
   () => main(
     {{ proxies: [], 'proxy-providers': {{ sub: {{ type: 'http' }} }}, rules: [] }},
-    {{ group: 'Claude-Shield', proxies: ['UnknownProviderNode'] }}
+    {{ group: 'Claude-Shield', proxies: ['UnknownProviderNode', 'NodeB'] }}
   ),
   /static config\\.proxies is missing or empty/i
 );
 
 // Unknown proxy node MUST throw when config.proxies is populated
 assert.throws(
-  () => main(sample, {{ group: 'Claude-Shield', proxies: ['NonExistentNode'] }}),
+  () => main(sample, {{ group: 'Claude-Shield', proxies: ['NonExistentNode', 'NodeB'] }}),
   /not found in config\\.proxies/i
 );
 
@@ -921,8 +1113,8 @@ assert.deepStrictEqual(locked['proxy-groups'][0].proxies, ['REJECT']);
 assert.strictEqual(locked['proxy-groups'][0]['empty-fallback'], 'REJECT');
 
 // Valid config is idempotent
-const once = main(sample, {{ group: 'Claude-Shield', proxies: ['NodeA', 'DIRECT', 'NodeB', 'NodeA'] }});
-const twice = main(once, {{ group: 'Claude-Shield', proxies: ['NodeA', 'DIRECT', 'NodeB', 'NodeA'] }});
+const once = main(sample, {{ group: 'Claude-Shield', proxies: ['NodeA', 'NodeB'] }});
+const twice = main(once, {{ group: 'Claude-Shield', proxies: ['NodeA', 'NodeB'] }});
 assert.deepStrictEqual(twice, once);
 assert.strictEqual(twice.listeners.find(l => l.name === 'claude-only').port, CLAUDE_PORT);
 assert.deepStrictEqual(twice['proxy-groups'].find(g => g.name === 'Claude-Shield').proxies, ['NodeA', 'NodeB', 'REJECT']);
@@ -931,36 +1123,33 @@ assert.deepStrictEqual(twice['proxy-groups'].find(g => g.name === 'Claude-Shield
 const jsTopRules = once.rules.slice(0, once.rules.length - 1);
 const jsGroupIdx = jsTopRules.findIndex(r => r.endsWith(',Claude-Shield'));
 assert.ok(jsGroupIdx > 0, 'expected UDP reject rules before first group rule');
-const expectedMatchers = {json.dumps([
-    "PROCESS-NAME,Claude",
-    "PROCESS-NAME,Claude Helper",
-    "PROCESS-NAME,Aibo",
-    "PROCESS-NAME,claude",
-    "PROCESS-NAME,claude.exe",
-    "PROCESS-PATH-REGEX,.*/Claude/claude-code/.*",
-    "DOMAIN-SUFFIX,anthropic.com",
-    "DOMAIN-SUFFIX,claude.ai",
-    "DOMAIN-SUFFIX,claude.com",
-    "DOMAIN-SUFFIX,claudeusercontent.com",
-    "DOMAIN-SUFFIX,claudemcpclient.com",
-    "DOMAIN-SUFFIX,claudemcpcontent.com",
-    "DOMAIN-SUFFIX,challenges.cloudflare.com",
-    "DOMAIN-SUFFIX,arkoselabs.com",
-    "DOMAIN-SUFFIX,datadoghq.com",
-    "DOMAIN-SUFFIX,statsig.com",
-    "DOMAIN-SUFFIX,statsigapi.net",
-    "DOMAIN-SUFFIX,growthbook.io",
-    "DOMAIN-SUFFIX,intercom.io",
-    "DOMAIN-SUFFIX,intercom.com",
-])};
+const expectedMatchers = {json.dumps(expected_matchers)};
 for (const m of expectedMatchers) {{
   const udpRule = `AND,((NETWORK,UDP),(${{m}})),REJECT`;
   const idx = jsTopRules.indexOf(udpRule);
   assert.ok(idx >= 0 && idx < jsGroupIdx, `missing or misordered UDP reject rule: ${{udpRule}}`);
   assert.ok(jsTopRules.includes(`${{m}},Claude-Shield`), `missing group rule for ${{m}}`);
 }}
-assert.ok(!jsTopRules.some(r => r.includes('DST-PORT,3478') && r.endsWith(',REJECT')));
-assert.ok(!jsTopRules.some(r => r.includes('DST-PORT,19302') && r.endsWith(',REJECT')));
+assert.throws(() => main(
+  {{proxies: [{{name: 'No tunnel', type: 'direct'}}, {{name: 'NodeB'}}]}},
+  {{group: 'Claude-Shield', proxies: ['No tunnel', 'NodeB']}}
+), /non-proxy outbound/);
+assert.throws(() => main(
+  {{proxies: [{{name: 'NodeA'}}, {{name: 'NodeB'}}, {{name: 'NodeC'}}]}},
+  {{group: 'Claude-Shield', proxies: ['NodeA', 'NodeB', 'NodeC']}}
+), /exactly two distinct/);
+for (const nodes of [['NodeA'], ['NodeA', 'NodeA'], ['NodeA', 'NodeB', 'DIRECT']]) {{
+  assert.throws(() => main(sample, {{ group: 'Claude-Shield', proxies: nodes }}), /exactly two distinct/);
+}}
+assert.throws(() => main(sample, {{ group: 'Claude-Shield', proxies: ['NodeA', 'DIRECT'] }}), /built-in/);
+for (const chained of ['NodeA', 'NodeB']) {{
+  const profile = {{
+    ...sample,
+    proxies: sample.proxies.map(node => node.name === chained ? {{...node, 'dialer-proxy': 'SharedPool'}} : node),
+    'proxy-groups': [{{name: 'SharedPool', type: 'select', proxies: ['NodeA']}}],
+  }};
+  assert.throws(() => main(profile, {{ group: 'Claude-Shield', proxies: ['NodeA', 'NodeB'] }}), /dialer-proxy/);
+}}
 const expectedYamlRules = {json.dumps([r.replace("<YOUR_CLAUDE_FAIL_CLOSED_GROUP>", "Claude-Shield") for r in sections["+rules"]])};
 assert.deepStrictEqual(jsTopRules, expectedYamlRules, 'JS and YAML top rules must match');
 """
@@ -999,7 +1188,7 @@ vm.runInContext(code, ctx);
 const fn = ctx.FindProxyForURL;
 assert.strictEqual(typeof fn, 'function');
 
-for (const directHost of ['localhost', '127.0.0.1', '::1', 'printer.local', 'intranet', '10.0.0.1', '172.16.5.4', [192, 168, 1, 1].join('.'), '169.254.1.1', 'fd12::1', 'fe80::1']) {{
+for (const directHost of ['localhost', '127.0.0.1', '::1', 'printer.local', 'intranet', '10.0.0.0', '172.16.0.0', [192, 168, 0, 0].join('.'), '169.254.0.0', '100.64.0.0', '100.127.255.255', 'fc00::', 'fe80::']) {{
   assert.strictEqual(fn('https://' + directHost + '/', directHost), 'DIRECT', 'Expected DIRECT for ' + directHost);
 }}
 
@@ -1021,7 +1210,13 @@ for (const h of failClosedHosts) {{
   assert.ok(!/DIRECT/i.test(res), 'DIRECT fallback forbidden for ' + h);
 }}
 
-assert.strictEqual(fn('https://example.com/', 'example.com'), 'PROXY 127.0.0.1:7890; SOCKS5 127.0.0.1:7890; DIRECT');
+const general = 'PROXY 127.0.0.1:17890; SOCKS5 127.0.0.1:17890; DIRECT';
+for (const host of ['example.com', 'githubcopilot.com', 'grok.com', 'x.ai', '100.128.0.0']) {{
+  assert.strictEqual(fn('https://' + host + '/', host), general);
+}}
+vm.runInContext(code.replaceAll('%mixed-port%', '17990'), ctx);
+assert.strictEqual(ctx.FindProxyForURL('https://example.com/', 'example.com'), 'PROXY 127.0.0.1:17990; SOCKS5 127.0.0.1:17990; DIRECT');
+assert.strictEqual(ctx.FindProxyForURL('https://claude.ai/', 'claude.ai'), 'PROXY 127.0.0.1:17896');
 """
         run_pac = subprocess.run(["node", "-e", node_eval], capture_output=True, text=True, check=False)
         self.assertEqual(run_pac.returncode, 0, run_pac.stderr)
@@ -1857,7 +2052,7 @@ assert.strictEqual(fn('https://example.com/', 'example.com'), 'PROXY 127.0.0.1:7
         self.assertIsNotNone(group_match, "Missing 🔒 Anthropic proxy group")
         group_def = group_match.group(1)
         self.assertTrue(group_def.startswith("fallback,"), f"Expected fallback group, got: {group_def}")
-        self.assertIn(",REJECT,", group_def)
+        self.assertEqual(group_def.split(",")[:4], ["fallback", "YOUR_PRIMARY_US_NODE", "YOUR_BACKUP_US_NODE", "REJECT"])
         self.assertNotIn("DIRECT", group_def)
 
         # All core, verification, telemetry, Stripe, OAuth/FCM, and STUN rules pinned to 🔒 Anthropic
@@ -1890,8 +2085,8 @@ assert.strictEqual(fn('https://example.com/', 'example.com'), 'PROXY 127.0.0.1:7
             "DOMAIN-SUFFIX,device-provisioning.googleapis.com,🔒 Anthropic",
             "DOMAIN-SUFFIX,crashlyticsreports-pa.googleapis.com,🔒 Anthropic",
             "DOMAIN-SUFFIX,net.coffee,🔒 Anthropic",
-            "DST-PORT,3478,🔒 Anthropic",
-            "DST-PORT,19302,🔒 Anthropic",
+            "DST-PORT,3478,REJECT",
+            "DST-PORT,19302,REJECT",
         ):
             self.assertIn(rule, text)
 
@@ -2029,6 +2224,12 @@ assert.strictEqual(fn('https://example.com/', 'example.com'), 'PROXY 127.0.0.1:7
                 f"Stale pre-rebrand identifier in public file {path.relative_to(REPO_ROOT)}",
             )
 
+    @staticmethod
+    def pac_domains():
+        pac = (TEMPLATES_DIR / "clash-party.pac").read_text(encoding="utf-8")
+        domain_list = re.search(r"var CLAUDE_FAIL_CLOSED_DOMAINS = \[([^]]+)\]", pac)[1]
+        return re.findall(r'"([^"]+)"', domain_list)
+
     def test_matcher_parity_across_js_yaml_and_flclash_relay(self):
         """JS template, YAML template, and flclash-relay.js must share the same Claude matchers with UDP reject first."""
         js_path = TEMPLATES_DIR / "clash-party-override.js"
@@ -2039,8 +2240,8 @@ assert.strictEqual(fn('https://example.com/', 'example.com'), 'PROXY 127.0.0.1:7
         js_code = f"""
 const {{ main }} = require({json.dumps(str(js_path))});
 const out = main(
-  {{ proxies: [{{ name: 'NodeA' }}], rules: ['MATCH,NodeA'] }},
-  {{ group: 'Claude-Shield', proxies: ['NodeA'] }}
+  {{ proxies: [{{ name: 'NodeA' }}, {{ name: 'NodeB' }}], rules: ['MATCH,NodeA'] }},
+  {{ group: 'Claude-Shield', proxies: ['NodeA', 'NodeB'] }}
 );
 process.stdout.write(JSON.stringify(out.rules.slice(0, -1)));
 """
@@ -2085,7 +2286,7 @@ process.stdout.write(JSON.stringify(out.rules.slice(0, -1)));
                     if first_route is None:
                         first_route = idx
                     route_matchers.append(r[:-len(target_suffix + ",no-resolve")] + ",no-resolve")
-                else:
+                elif not (r.endswith(",DIRECT,no-resolve") or r in ("DST-PORT,3478,REJECT", "DST-PORT,19302,REJECT")):
                     self.fail(f"Unexpected rule: {r}")
             return udp_matchers, route_matchers
 
@@ -2096,17 +2297,30 @@ process.stdout.write(JSON.stringify(out.rules.slice(0, -1)));
         self.assertEqual(js_udp, yaml_udp)
         self.assertEqual(js_route, yaml_route)
 
-        # Strip STUN ports from JS/YAML (intentionally omitted in relay because relay outbound has udp: false)
-        expected_non_stun = [m for m in js_route if m not in ("DST-PORT,3478", "DST-PORT,19302")]
         expected_cidrs = [
             "IP-CIDR,160.79.104.0/23,no-resolve",
             "IP-CIDR,153.61.224.0/22,no-resolve",
             "IP-CIDR6,2607:6bc0::/48,no-resolve",
         ]
-        self.assertEqual(relay_udp, expected_non_stun + expected_cidrs)
-        self.assertEqual(relay_route, expected_non_stun + expected_cidrs)
-        self.assertNotIn("DST-PORT,3478", relay_route)
-        self.assertNotIn("DST-PORT,19302", relay_route)
+        self.assertEqual(relay_udp, js_route + expected_cidrs)
+        self.assertEqual(relay_route, js_route + expected_cidrs)
+
+        shared = set(self.pac_domains())
+        self.assertEqual(len(shared), 26)
+        self.assertEqual({r.split(",")[1] for r in js_route if r.startswith("DOMAIN-SUFFIX,")}, shared)
+        mobile = (TEMPLATES_DIR / "shadowrocket-iphone.conf").read_text(encoding="utf-8").split("[Rule]")[1]
+        mobile_rules = [r for r in mobile.splitlines() if r and not r.startswith("#")]
+        self.assertEqual(
+            {r.split(",")[1] for r in mobile_rules if r.endswith(",🔒 Anthropic")},
+            shared | {"stripe.com", "stripe.network", "stripecdn.com"},
+        )
+        local_v4 = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16")
+        for rules in (js_rules, yaml_rules, relay_rules, mobile_rules):
+            for port in (3478, 19302):
+                reject_index = rules.index(f"DST-PORT,{port},REJECT")
+                for prefix in local_v4:
+                    self.assertLess(rules.index(f"IP-CIDR,{prefix},DIRECT,no-resolve"), reject_index)
+            self.assertFalse(any(r.endswith(",DIRECT") and r.startswith("DOMAIN-SUFFIX,") for r in rules))
 
     def test_client_selection_and_flclash_audit_contract(self):
         with tempfile.TemporaryDirectory() as tmp:

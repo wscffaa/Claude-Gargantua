@@ -3,11 +3,13 @@
  * dedicated core on 127.0.0.1:17896. Nodes, groups and other rules stay as they
  * were. Attach it to every profile you switch between.
  *
- * Covers the same 6 process/path rules and 14 domain suffixes as
- * templates/clash-party-override.js and templates/clash-party-override.yaml,
- * plus Anthropic's published inbound CIDR ranges. The two STUN port rules
- * (DST-PORT,3478 and DST-PORT,19302) are intentionally omitted here because the
- * relay outbound has udp: false, so mihomo would skip them and fall through.
+ * The dedicated core owns outbound selection. Its fallback can retry the
+ * primary after all probes fail. The outer Block option rejects all traffic.
+ *
+ * Covers the same process and domain rules as the Clash Party overrides,
+ * plus Anthropic's published inbound CIDR ranges. Local/private destinations
+ * stay direct before public STUN ports are rejected. Put x.ai, grok.com and
+ * githubcopilot.com before generic AI rulesets in the general profile.
  *
  * Contributed by @lucasmen9527.
  */
@@ -37,6 +39,18 @@ const DOMAINS = [
   "growthbook.io",
   "intercom.io",
   "intercom.com",
+  "siftscience.com",
+  "net.coffee",
+  "hcaptcha.com",
+  "accounts.google.com",
+  "waa-pa.clients6.google.com",
+  "fcmtoken.googleapis.com",
+  "firebaseinstallations.googleapis.com",
+  "firebaselogging.googleapis.com",
+  "iid.googleapis.com",
+  "device-provisioning.googleapis.com",
+  "crashlyticsreports-pa.googleapis.com",
+  "mcp.stripe.com",
 ];
 // Published Anthropic inbound ranges, for clients that connect by address.
 // Source: https://platform.claude.com/docs/en/api/ip-addresses#inbound-ip-addresses (checked 2026-12-27).
@@ -71,6 +85,17 @@ function main(config) {
     { name, type: "socks5", server: "127.0.0.1", port: RELAY_PORT, udp: false },
   ];
   config.rules = [
+    "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+    "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+    "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+    "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+    "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+    "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
+    "IP-CIDR6,::1/128,DIRECT,no-resolve",
+    "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
+    "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
+    "DST-PORT,3478,REJECT",
+    "DST-PORT,19302,REJECT",
     // mihomo skips a matched outbound without UDP support and keeps evaluating
     // later rules, so UDP must be rejected before the relay rules.
     ...targets.map((item) => `AND,((NETWORK,UDP),(${item})),REJECT`),

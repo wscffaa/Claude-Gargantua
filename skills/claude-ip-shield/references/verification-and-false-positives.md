@@ -24,6 +24,7 @@ Useful flags:
 - `--claude-log <path>`: override default `~/Library/Logs/Claude/main.log` for the optional `[bootPreconnect]` / `ERR_INVALID_HANDLE` check.
 - `--claude-versions-dir <path>`: override default `~/.local/share/claude/versions` for the read-only `stale_versions` check.
 - `--hosts-file <path>`: override default `/etc/hosts` for the read-only `hosts_file` check (also readable from `AUDIT_HOSTS_FILE`).
+- Optional local inspection uses `AUDIT_APPS_DIR` (default `/Applications`) and `AUDIT_SENTRY_DIR` (default `~/Library/Application Support/Claude/sentry`). Isolated tests can also supply `AUDIT_NETSTAT_CMD`, `AUDIT_SCUTIL_CMD`, `AUDIT_PLUGINKIT_CMD` and `AUDIT_PS_CMD`.
 
 ### Exit codes
 
@@ -41,7 +42,7 @@ Useful flags:
 | `~/.claude/settings.json` | Both | All 4 proxy keys equal `http://127.0.0.1:17896`; `NO_PROXY`/`no_proxy` cover unported `localhost`, `127.0.0.1`, `::1` with zero `*` or Anthropic domain bypasses |
 | LuLu preferences | Clash Party (optional on FlClash) | Clash Party: `disabled=false`, `passiveMode=true`, `passiveModeAction=0`, `passiveModeRules=0`, `allowLocalHost=false`, `useAllowList=false`. FlClash: skipped if absent or disabled |
 | LuLu rules (`NSKeyedArchiver`) | Clash Party (optional on FlClash) | Clash Party: decoded active `NSKeyedArchiver` plist verifies all Anthropic `Q6L2SF6YDW` Developer ID keys (`com.anthropic.claudefordesktop`, `com.anthropic.claudefordesktop.helper`, and `com.anthropic.aibo.macOS` when `Claude Duet.app` is installed with both `127.0.0.1:17896` and `127.0.0.1:10000` Allow + `*:*` Block; `com.anthropic.claude-code` with `127.0.0.1:17896` Allow + `*:*` Block only; `ShipIt` and `chrome_crashpad_handler` blocked), 2 block-only directory fallbacks, and zero conflicting external/global `Allow` rules. FlClash: fails only on confirmed Desktop full-traffic block (`*:*` or both `0.0.0.0/0:*` and `::/0:*` without non-local allow); partial or unrecognized rule shapes report `unverified` |
-| Fail-closed PAC (`pac`) | Clash Party | macOS `scutil --proxy` PAC enabled at `http://127.0.0.1:10000/pac` (online), all 6 core Anthropic domains routed to `PROXY 127.0.0.1:17896` with zero `DIRECT` fallback, and all 8 recommended verification/telemetry domains present (`warn` if an older valid 18-domain PAC omits them, `pass` when all 26 are present). Skipped under FlClash |
+| Fail-closed PAC (`pac`) | Clash Party | macOS `scutil --proxy` PAC enabled at `http://127.0.0.1:10000/pac` (online), all 6 core Anthropic domains routed to `PROXY 127.0.0.1:17896` with zero `DIRECT` fallback, and all 20 recommended related domains present (`warn` for omissions, `pass` when all 26 are present). Skipped under FlClash |
 | FlClash runtime (`flclash_runtime`) | FlClash | Always `unverified` (exit `3` only when no other check fails): run `sudo sh flclash/killswitch.sh status` and confirm rule mode, TUN enabled, and `flclash-relay.js` attached to every profile |
 | Claude Desktop log (`claude_desktop_log`) | Both (different rule) | Optional read-only tail check on `~/Library/Logs/Claude/main.log`. Clash Party: latest `[bootPreconnect] proxy` line is `(proxied)` (never `(direct)`) and zero recent `ERR_INVALID_HANDLE` errors. FlClash: observation-only (`pass` with `observationOnly: true`, never fails on `(direct)`) |
 | Hosts file (`hosts_file`) | Both | Read-only scan of `/etc/hosts` (or `--hosts-file` / `AUDIT_HOSTS_FILE`): `fail` when `claude.ai`, `claude.com`, `anthropic.com`, or their subdomains are mapped to an address (changes connection targets); `warn` when related Claude/telemetry domains are mapped; `pass` when no relevant domain matches; `unverified` when the file is missing, unreadable, not a regular file (for example a pipe or device), or larger than 16 MiB (with a reason). A UTF-8 BOM is supported; lines whose first column is not a valid IPv4 or IPv6 address (IPv6 may include `%scope`) are ignored; aliases, inline comments, and case are handled |
@@ -51,6 +52,9 @@ Useful flags:
 | Live probe: `claude.ai/cdn-cgi/trace` | Both | Isolated `curl -q --noproxy '' --proxy http://127.0.0.1:17896` returns valid 2-letter `loc=` and `tls=TLSv1.3` |
 | Live probe: `api.anthropic.com/v1/models` | Both | Isolated proxy probe returns HTTP `401` (reachable without credentials) |
 | Live probe: `siftscience.com` | Both | Isolated proxy probe returns HTTP `200`, `301`, or `302` |
+
+The optional checks `default_proxy_ports`, `claude_desktop_bundle`, `claude_sentry_cache` and `claude_duet_widget` report `warn` for observations and `skip` for unavailable tools or absent inputs. Neither status changes a passing exit code. The listener inventory runs on TCP socket metadata. If macOS netstat returns no inventory, the required dedicated listener check may still pass with a loopback TCP handshake, while the default-port inventory is skipped. The Sentry check reports counts and file presence without showing cached values. See the [privacy guide](local-privacy.md#sentry-cache-and-duet-widget).
+
 
 ## 2. Real Browser Egress Check
 

@@ -6,10 +6,13 @@
 # prefer clash-party-override.js as your primary Clash Party Override.
 #
 # Replace <YOUR_CLAUDE_FAIL_CLOSED_GROUP> and <YOUR_CLEAN_RESIDENTIAL_NODE_*>
-# with your actual group and clean supported-region proxy node names.
+# with your group and two distinct dedicated static proxy nodes (primary, backup).
+# Verify that the two nodes are distinct and exclusive, and that neither sets dialer-proxy.
+# Keep shared nodes, provider groups and DIRECT in the general profile.
 # Ensure your profile does not already define a listener on port 17896 or a
 # proxy-group with the same name.
-# IMPORTANT: The fail-closed fallback group MUST end with REJECT (never DIRECT).
+# End the fallback list with REJECT. On mihomo v1.19.34, all probes failing
+# selects the primary again. If the primary tunnel is down, its dial fails.
 
 +listeners:
   - name: claude-only
@@ -24,7 +27,7 @@
     type: fallback
     url: "https://api.anthropic.com/v1/models"
     interval: 120
-    # Honored on mihomo builds supporting empty-fallback
+    # Used when the group has no candidates
     empty-fallback: REJECT
     proxies:
       - "<YOUR_CLEAN_RESIDENTIAL_NODE_1>"
@@ -32,6 +35,18 @@
       - REJECT
 
 +rules:
+  # Keep loopback and private subnets reachable before rejecting public STUN traffic.
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+  - IP-CIDR,169.254.0.0/16,DIRECT,no-resolve
+  - IP-CIDR6,::1/128,DIRECT,no-resolve
+  - IP-CIDR6,fc00::/7,DIRECT,no-resolve
+  - IP-CIDR6,fe80::/10,DIRECT,no-resolve
+  - DST-PORT,3478,REJECT
+  - DST-PORT,19302,REJECT
   # 1. Reject UDP for every matched Claude process and domain before the group rules.
   # mihomo skips a matched outbound that does not support UDP and keeps evaluating later rules.
   - AND,((NETWORK,UDP),(PROCESS-NAME,Claude)),REJECT
@@ -54,6 +69,18 @@
   - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,growthbook.io)),REJECT
   - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,intercom.io)),REJECT
   - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,intercom.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,siftscience.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,net.coffee)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,hcaptcha.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,accounts.google.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,waa-pa.clients6.google.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,fcmtoken.googleapis.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,firebaseinstallations.googleapis.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,firebaselogging.googleapis.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,iid.googleapis.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,device-provisioning.googleapis.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,crashlyticsreports-pa.googleapis.com)),REJECT
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,mcp.stripe.com)),REJECT
   # 2. Route Claude Desktop, Helper, Claude Duet (Aibo), Homebrew arm64 claude.exe, and embedded CLI
   - PROCESS-NAME,Claude,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
   - PROCESS-NAME,Claude Helper,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
@@ -77,7 +104,18 @@
   - DOMAIN-SUFFIX,growthbook.io,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
   - DOMAIN-SUFFIX,intercom.io,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
   - DOMAIN-SUFFIX,intercom.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
-  # 4. Route WebRTC STUN ports through the fail-closed group
-  # Note: keep non-Claude P2P STUN (e.g. easytier-core) and other AI tools (codeium/cline/devin/grok/x.ai) off this residential group
-  - DST-PORT,3478,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
-  - DST-PORT,19302,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  # 4. Route the other verification, OAuth, FCM, and MCP hosts.
+  - DOMAIN-SUFFIX,siftscience.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,net.coffee,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,hcaptcha.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,accounts.google.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,waa-pa.clients6.google.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,fcmtoken.googleapis.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,firebaseinstallations.googleapis.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,firebaselogging.googleapis.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,iid.googleapis.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,device-provisioning.googleapis.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,crashlyticsreports-pa.googleapis.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  - DOMAIN-SUFFIX,mcp.stripe.com,<YOUR_CLAUDE_FAIL_CLOSED_GROUP>
+  # In the general profile, route x.ai, grok.com and githubcopilot.com before
+  # generic AI rulesets and use a separate outbound group for them.

@@ -21,9 +21,20 @@ CLAUDE_VERSIONS_DIR="${AUDIT_CLAUDE_VERSIONS_DIR:-${HOME}/.local/share/claude/ve
 HOSTS_FILE="${AUDIT_HOSTS_FILE:-/etc/hosts}"
 
 APPS_DIR="${AUDIT_APPS_DIR:-/Applications}"
-NETSTAT_CMD="${AUDIT_NETSTAT_CMD:-netstat}"
 CURL_CMD="${AUDIT_CURL_CMD:-curl}"
-SCUTIL_CMD="${AUDIT_SCUTIL_CMD:-scutil}"
+SYSTEM_NAME="$(/usr/bin/uname -s)"
+NETSTAT_ARGS=(-ant)
+if [[ "$SYSTEM_NAME" == Darwin ]]; then
+  NETSTAT_CMD="${AUDIT_NETSTAT_CMD:-/usr/sbin/netstat}"
+  NETSTAT_ARGS=(-an -p tcp)
+  SCUTIL_CMD="${AUDIT_SCUTIL_CMD:-/usr/sbin/scutil}"
+  PLUGINKIT_CMD="${AUDIT_PLUGINKIT_CMD:-/usr/bin/pluginkit}"
+else
+  NETSTAT_CMD="${AUDIT_NETSTAT_CMD:-netstat}"
+  SCUTIL_CMD="${AUDIT_SCUTIL_CMD:-}"
+  PLUGINKIT_CMD="${AUDIT_PLUGINKIT_CMD:-}"
+fi
+PS_CMD="${AUDIT_PS_CMD:-/bin/ps}"
 
 usage() {
   cat <<'EOF'
@@ -51,6 +62,10 @@ Options:
   --claude-versions-dir <path>
                          Path to Claude Code versions directory (default: ~/.local/share/claude/versions)
   --hosts-file <path>    Path to hosts file to audit (default: /etc/hosts; env AUDIT_HOSTS_FILE)
+
+Local privacy inputs:
+  AUDIT_APPS_DIR         Application directory (default: /Applications)
+  AUDIT_SENTRY_DIR       Sentry directory (default: ~/Library/Application Support/Claude/sentry)
 
 Examples:
   ./audit_claude_ip.sh
@@ -180,34 +195,31 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
-# Capture netstat in the outer shell: on macOS, Homebrew python3 subprocesses can
-# silently receive 0 bytes from `netstat -an -p tcp` even when exit status is 0.
-NETSTAT_SHELL_STATUS="not_run"
-NETSTAT_SHELL_RC=0
-NETSTAT_SHELL_LISTEN_LINES=""
+# Capture netstat in the outer shell. On macOS it can return empty stdout when
+# launched from Homebrew Python. Pass only relevant TCP ports to Python.
+NETSTAT_STATUS="not_found"
+NETSTAT_RC=0
+NETSTAT_PORTS=""
 if command -v "$NETSTAT_CMD" >/dev/null 2>&1; then
-  set +e
-  _netstat_raw="$("$NETSTAT_CMD" -an -p tcp 2>/dev/null)"
-  NETSTAT_SHELL_RC=$?
-  set -e
-  if [[ "$NETSTAT_SHELL_RC" -ne 0 ]]; then
-    NETSTAT_SHELL_STATUS="error"
-  elif [[ -z "$_netstat_raw" ]] || [[ ! "$_netstat_raw" =~ [^[:space:]] ]]; then
-    NETSTAT_SHELL_STATUS="empty"
+  if NETSTAT_RAW="$("$NETSTAT_CMD" "${NETSTAT_ARGS[@]}" 2>/dev/null)"; then
+    if [[ "$NETSTAT_RAW" =~ [^[:space:]] ]]; then
+      NETSTAT_STATUS="ok"
+      NETSTAT_PORTS="$(printf '%s\n' "$NETSTAT_RAW" | /usr/bin/awk -v dedicated="$PORT" '
+        $1 ~ /^tcp(4|6|46)?$/ && $6 == "LISTEN" {
+          port = $4
+          sub(/^.*[.:]/, "", port)
+          if ($4 ~ /^127\.0\.0\.1[.:][0-9]+$/ && port == dedicated) print "dedicated"
+          if (port ~ /^(789[0-3]|7897|1080|10808|10809)$/) print port
+        }
+      ')"
+    else
+      NETSTAT_STATUS="empty"
+    fi
   else
-    NETSTAT_SHELL_STATUS="ok"
-    # Keep only loopback LISTEN lines to avoid ARG_MAX issues on busy hosts.
-    NETSTAT_SHELL_LISTEN_LINES="$(
-      printf '%s\n' "$_netstat_raw" | while IFS= read -r _line; do
-        if [[ "$_line" == *127.0.0.1*LISTEN* ]]; then
-          printf '%s\n' "$_line"
-        fi
-      done
-    )"
+    NETSTAT_RC=$?
+    NETSTAT_STATUS="error"
   fi
-  unset _netstat_raw
-else
-  NETSTAT_SHELL_STATUS="not_found"
+  unset NETSTAT_RAW
 fi
 
 export AUDIT_CLIENT_MODE="$CLIENT_MODE"
@@ -226,12 +238,13 @@ export AUDIT_CLAUDE_LOG_PATH="$CLAUDE_LOG_PATH"
 export AUDIT_CLAUDE_VERSIONS_DIR_RESOLVED="$CLAUDE_VERSIONS_DIR"
 export AUDIT_HOSTS_FILE_RESOLVED="$HOSTS_FILE"
 export AUDIT_APPS_DIR_RESOLVED="$APPS_DIR"
-export AUDIT_NETSTAT_CMD_RESOLVED="$NETSTAT_CMD"
-export AUDIT_NETSTAT_SHELL_STATUS="$NETSTAT_SHELL_STATUS"
-export AUDIT_NETSTAT_SHELL_RC="$NETSTAT_SHELL_RC"
-export AUDIT_NETSTAT_SHELL_LISTEN_LINES="$NETSTAT_SHELL_LISTEN_LINES"
+export AUDIT_NETSTAT_STATUS="$NETSTAT_STATUS"
+export AUDIT_NETSTAT_RC="$NETSTAT_RC"
+export AUDIT_NETSTAT_PORTS="$NETSTAT_PORTS"
 export AUDIT_CURL_CMD_RESOLVED="$CURL_CMD"
 export AUDIT_SCUTIL_CMD_RESOLVED="$SCUTIL_CMD"
+export AUDIT_PLUGINKIT_CMD_RESOLVED="$PLUGINKIT_CMD"
+export AUDIT_PS_CMD_RESOLVED="$PS_CMD"
 
 python3 - <<'PY'
 import ipaddress
@@ -265,12 +278,18 @@ CLAUDE_LOG_PATH = os.environ["AUDIT_CLAUDE_LOG_PATH"]
 CLAUDE_VERSIONS_DIR = os.environ["AUDIT_CLAUDE_VERSIONS_DIR_RESOLVED"]
 HOSTS_FILE = os.environ["AUDIT_HOSTS_FILE_RESOLVED"]
 APPS_DIR = os.environ["AUDIT_APPS_DIR_RESOLVED"]
-NETSTAT_CMD = os.environ["AUDIT_NETSTAT_CMD_RESOLVED"]
-NETSTAT_SHELL_STATUS = os.environ.get("AUDIT_NETSTAT_SHELL_STATUS", "not_run")
-NETSTAT_SHELL_RC = int(os.environ.get("AUDIT_NETSTAT_SHELL_RC", "0"))
-NETSTAT_SHELL_LISTEN_LINES = os.environ.get("AUDIT_NETSTAT_SHELL_LISTEN_LINES", "")
+NETSTAT_STATUS = os.environ["AUDIT_NETSTAT_STATUS"]
+NETSTAT_RC = int(os.environ["AUDIT_NETSTAT_RC"])
+NETSTAT_PORTS = set(os.environ["AUDIT_NETSTAT_PORTS"].split())
 CURL_CMD = os.environ["AUDIT_CURL_CMD_RESOLVED"]
 SCUTIL_CMD = os.environ["AUDIT_SCUTIL_CMD_RESOLVED"]
+PLUGINKIT_CMD = os.environ["AUDIT_PLUGINKIT_CMD_RESOLVED"]
+PS_CMD = os.environ["AUDIT_PS_CMD_RESOLVED"]
+SENTRY_DIR = os.environ.get("AUDIT_SENTRY_DIR") or os.path.expanduser("~/Library/Application Support/Claude/sentry")
+DESKTOP_VERSION_RE = re.compile(r"[0-9]{1,10}(?:\.[0-9]{1,10}){0,3}")
+MAX_PRIVACY_FILE_BYTES = 4 * 1024 * 1024
+WIDGET_ID = "com.anthropic.aibo.macOS.widget"
+WIDGET_EXECUTABLE = "AiboDirectWidgetExtension"
 
 EXPECTED_PROXY = f"http://127.0.0.1:{PORT}"
 PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
@@ -283,7 +302,7 @@ PROTECTED_DOMAINS = (
     "claudemcpclient.com",
     "claudemcpcontent.com",
 )
-RECOMMENDED_VERIFICATION_TELEMETRY_DOMAINS = (
+RECOMMENDED_PAC_DOMAINS = (
     "challenges.cloudflare.com",
     "arkoselabs.com",
     "datadoghq.com",
@@ -292,16 +311,6 @@ RECOMMENDED_VERIFICATION_TELEMETRY_DOMAINS = (
     "growthbook.io",
     "intercom.io",
     "intercom.com",
-)
-CORE_HOSTS_DOMAINS = (
-    "claude.ai",
-    "claude.com",
-    "anthropic.com",
-)
-RELATED_HOSTS_DOMAINS = (
-    "claudeusercontent.com",
-    "claudemcpclient.com",
-    "claudemcpcontent.com",
     "siftscience.com",
     "net.coffee",
     "hcaptcha.com",
@@ -314,15 +323,9 @@ RELATED_HOSTS_DOMAINS = (
     "device-provisioning.googleapis.com",
     "crashlyticsreports-pa.googleapis.com",
     "mcp.stripe.com",
-    "challenges.cloudflare.com",
-    "arkoselabs.com",
-    "datadoghq.com",
-    "statsig.com",
-    "statsigapi.net",
-    "growthbook.io",
-    "intercom.io",
-    "intercom.com",
 )
+CORE_HOSTS_DOMAINS = ("claude.ai", "claude.com", "anthropic.com")
+RELATED_HOSTS_DOMAINS = tuple(d for d in PROTECTED_DOMAINS if d not in CORE_HOSTS_DOMAINS) + RECOMMENDED_PAC_DOMAINS
 TELEMETRY_ENV_KEYS = (
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
     "DISABLE_TELEMETRY",
@@ -507,104 +510,58 @@ def probe_loopback_tcp_listener(port, timeout=8.0):
 
 
 def check_listener():
-    # Match both macOS (127.0.0.1.17896 ... LISTEN) and Linux (127.0.0.1:17896 ... LISTEN).
-    pattern = re.compile(rf"127\.0\.0\.1[\.:]{PORT}\b.*\bLISTEN\b")
-
-    if NETSTAT_SHELL_STATUS == "not_found":
-        add_check(
-            "listener",
-            "fail",
-            "netstat command not found",
-            {"port": PORT, "listening": False, "reason": "command_not_found"},
-        )
-        return
-
-    if NETSTAT_SHELL_STATUS == "error":
-        add_check(
-            "listener",
-            "fail",
-            f"netstat exited with code {NETSTAT_SHELL_RC}",
-            {"port": PORT, "listening": False, "returncode": NETSTAT_SHELL_RC, "reason": "command_failed"},
-        )
-        return
-
-    lines = None
-    if NETSTAT_SHELL_STATUS == "ok":
-        lines = NETSTAT_SHELL_LISTEN_LINES.splitlines()
-    else:
-        # Fallback to direct subprocess invocation when outer shell did not capture non-empty output.
-        try:
-            proc = subprocess.run(
-                [NETSTAT_CMD, "-an", "-p", "tcp"],
-                capture_output=True,
-                text=True,
-                timeout=8,
-                check=False,
-            )
-        except FileNotFoundError:
+    details = {"port": PORT, "listening": False}
+    if NETSTAT_STATUS == "not_found":
+        add_check("listener", "fail", "netstat command not found", {**details, "reason": "command_not_found"})
+    elif NETSTAT_STATUS == "error":
+        add_check("listener", "fail", f"netstat exited with code {NETSTAT_RC}",
+                  {**details, "reason": "command_failed", "returncode": NETSTAT_RC})
+    elif NETSTAT_STATUS == "empty":
+        connected, probe_status = probe_loopback_tcp_listener(PORT)
+        if connected:
             add_check(
-                "listener",
-                "fail",
-                "netstat command not found",
-                {"port": PORT, "listening": False, "reason": "command_not_found"},
+                "listener", "pass",
+                f"Dedicated loopback listener active on 127.0.0.1:{PORT} (verified via loopback TCP probe; netstat returned empty output)",
+                {**details, "listening": True, "method": "tcp_connect_fallback", "netstatEmpty": True},
             )
-            return
-        except subprocess.TimeoutExpired:
+        else:
             add_check(
-                "listener",
-                "fail",
-                "netstat timed out while inspecting TCP listeners",
-                {"port": PORT, "listening": False, "reason": "timeout"},
+                "listener", "fail",
+                f"netstat returned empty output and no LISTEN socket accepted TCP connections on 127.0.0.1:{PORT}",
+                {**details, "reason": "empty_output", "tcpProbe": probe_status},
             )
-            return
-
-        if proc.returncode != 0:
-            add_check(
-                "listener",
-                "fail",
-                f"netstat exited with code {proc.returncode}",
-                {"port": PORT, "listening": False, "returncode": proc.returncode, "reason": "command_failed"},
-            )
-            return
-
-        if not proc.stdout.strip():
-            # On macOS, netstat -an -p tcp can silently return 0 bytes with exit 0 when
-            # spawned under ad-hoc-signed Homebrew python3. Fall back to a read-only
-            # loopback TCP connect probe on 127.0.0.1:PORT ONLY in this empty-stdout case.
-            connected, probe_status = probe_loopback_tcp_listener(PORT)
-            if connected:
-                add_check(
-                    "listener",
-                    "pass",
-                    f"Dedicated loopback listener active on 127.0.0.1:{PORT} (verified via loopback TCP probe; netstat returned empty output)",
-                    {"port": PORT, "listening": True, "method": "tcp_connect_fallback", "netstatEmpty": True},
-                )
-            else:
-                add_check(
-                    "listener",
-                    "fail",
-                    f"netstat returned empty output and no LISTEN socket accepted TCP connections on 127.0.0.1:{PORT}",
-                    {"port": PORT, "listening": False, "reason": "empty_output", "tcpProbe": probe_status},
-                )
-            return
-
-        lines = proc.stdout.splitlines()
-
-    matched = any(pattern.search(line) for line in lines)
-    if matched:
+    elif "dedicated" in NETSTAT_PORTS:
         add_check(
-            "listener",
-            "pass",
-            f"Dedicated loopback listener active on 127.0.0.1:{PORT}",
-            {"port": PORT, "listening": True, "method": "netstat"},
+            "listener", "pass", f"Dedicated loopback listener active on 127.0.0.1:{PORT}",
+            {**details, "listening": True, "method": "netstat"},
         )
     else:
-        add_check(
-            "listener",
-            "fail",
-            f"No LISTEN socket found on 127.0.0.1:{PORT} via netstat",
-            {"port": PORT, "listening": False, "reason": "no_matching_socket"},
-        )
+        add_check("listener", "fail", f"No LISTEN socket found on 127.0.0.1:{PORT} via netstat",
+                  {**details, "reason": "no_matching_socket"})
+
+
+def check_default_proxy_ports():
+    if NETSTAT_STATUS != "ok":
+        add_check("default_proxy_ports", "skip", "Default proxy listeners could not be enumerated",
+                  {"reason": NETSTAT_STATUS})
+        return
+
+    # The required listener check owns the dedicated port. Report its use of a
+    # default port here once, separately from other listeners at default ports.
+    default_ports = NETSTAT_PORTS - {"dedicated"}
+    other_ports = sorted(int(port) for port in default_ports - {PORT_STR})
+    dedicated_is_default = PORT_STR in default_ports
+    details = {"listeningPorts": other_ports, "dedicatedIsDefault": dedicated_is_default}
+    observations = []
+    if other_ports:
+        observations.append("TCP listeners at common default proxy ports: " + ", ".join(map(str, other_ports)))
+    if dedicated_is_default:
+        observations.append(f"The configured dedicated port {PORT} is a common default with an active TCP listener")
+    if observations:
+        observations.append("Use separate high loopback ports for the general mixed proxy (e.g. 17890) and Claude (e.g. 17896)")
+        add_check("default_proxy_ports", "warn", ". ".join(observations), details)
+    else:
+        add_check("default_proxy_ports", "pass", "No TCP listener at a common default proxy port", details)
 
 
 def unported_loopback_token(raw_token):
@@ -730,6 +687,179 @@ def load_plist_only(path):
     with open(path, "rb") as fh:
         raw = fh.read()
     return plistlib.loads(raw)
+
+
+def read_privacy_file(path):
+    """Open only bounded regular files. Optional checks never print I/O errors or payloads."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise ValueError("not a regular file")
+        data = fh.read(MAX_PRIVACY_FILE_BYTES + 1)
+        if len(data) > MAX_PRIVACY_FILE_BYTES:
+            raise ValueError("file exceeds privacy audit limit")
+        return data
+
+
+def check_desktop_bundle():
+    contents = os.path.join(APPS_DIR, "Claude.app", "Contents")
+    if not (sys.platform == "darwin" or os.environ.get("AUDIT_APPS_DIR")):
+        add_check("claude_desktop_bundle", "skip", "Claude Desktop bundle check is macOS-only",
+                  {"reason": "unsupported_platform"})
+        return
+    if not os.path.isdir(os.path.dirname(contents)):
+        add_check("claude_desktop_bundle", "skip", "Claude.app was not found", {"reason": "app_not_found"})
+        return
+
+    plist_issue = None
+    plist = None
+    try:
+        raw = read_privacy_file(os.path.join(contents, "Info.plist"))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        plist_issue = "unreadable_plist"
+    else:
+        try:
+            plist = plistlib.loads(raw)
+        except Exception:
+            # plistlib can also raise implementation-specific exceptions for
+            # well-formed XML with invalid values. Never print parser details.
+            plist_issue = "invalid_plist"
+
+    version = None
+    if isinstance(plist, dict):
+        for key in ("CFBundleShortVersionString", "CFBundleVersion"):
+            value = plist.get(key)
+            if isinstance(value, str) and DESKTOP_VERSION_RE.fullmatch(value):
+                version = value
+                break
+
+    module_present = os.path.lexists(os.path.join(contents, "Resources", "umber-finch.bin"))
+    details = {"version": version, "umberFinchPresent": module_present}
+    issue_summary = {
+        "invalid_plist": "Claude.app Info.plist could not be parsed.",
+        "unreadable_plist": "Claude.app Info.plist could not be read.",
+    }.get(plist_issue)
+    if plist_issue:
+        details["versionIssue"] = plist_issue
+    if module_present:
+        add_check(
+            "claude_desktop_bundle", "warn",
+            f"Claude.app {version or '(version unavailable)'} includes umber-finch.bin. "
+            + (f"{issue_summary} " if issue_summary else "")
+            + "The vendor disabled the test and removed the component in Windows 20.3155.2 and macOS universal 19.39161.8. "
+            "Check for an official darwin/arm64 20.3155.2+ update or use Claude Code CLI for routine coding.",
+            details,
+        )
+    elif issue_summary:
+        add_check("claude_desktop_bundle", "warn", issue_summary, details)
+    elif version is None:
+        add_check("claude_desktop_bundle", "skip", "Claude.app version unavailable", details)
+    else:
+        add_check("claude_desktop_bundle", "pass", f"Claude.app {version} has no umber-finch.bin", details)
+
+
+def read_sentry_count(path, breadcrumbs=False):
+    try:
+        raw = read_privacy_file(path).decode("utf-8-sig")
+        if not breadcrumbs and not raw.strip():
+            return "empty", 0
+        data = json.loads(raw)
+    except FileNotFoundError:
+        return "missing", None
+    except (OSError, ValueError, RecursionError):
+        return "unavailable", None
+
+    if breadcrumbs and isinstance(data, dict):
+        # Sentry storage can put breadcrumbs at the root or under scope.
+        scope = data.get("scope")
+        data = data.get("breadcrumbs", scope.get("breadcrumbs") if isinstance(scope, dict) else None)
+    if isinstance(data, list):
+        return ("present" if breadcrumbs or data else "empty"), len(data)
+    return "unavailable", None
+
+
+def check_sentry_cache():
+    if not (sys.platform == "darwin" or os.environ.get("AUDIT_SENTRY_DIR")):
+        add_check("claude_sentry_cache", "skip", "Claude Desktop Sentry check is macOS-only",
+                  {"reason": "unsupported_platform"})
+        return
+    if not os.path.exists(SENTRY_DIR):
+        add_check("claude_sentry_cache", "skip", "Claude Desktop Sentry directory was not found",
+                  {"reason": "cache_not_found"})
+        return
+
+    queue_state, queue_entries = read_sentry_count(os.path.join(SENTRY_DIR, "queue", "queue-v2.json"))
+    scope_state, breadcrumbs = read_sentry_count(os.path.join(SENTRY_DIR, "scope_v3.json"), breadcrumbs=True)
+    org_present = os.path.lexists(os.path.join(SENTRY_DIR, "dump-organizations.json"))
+    details = {
+        "queueState": queue_state, "queueEntries": queue_entries,
+        "scopePresent": scope_state != "missing", "breadcrumbs": breadcrumbs, "organizationsPresent": org_present,
+    }
+    if queue_state in ("present", "unavailable") or details["scopePresent"] or org_present:
+        observations = []
+        if queue_state != "missing":
+            observations.append(f"queue entries: {queue_entries if queue_entries is not None else 'unavailable'}")
+        if details["scopePresent"]:
+            observations.append(f"scope breadcrumbs: {breadcrumbs if breadcrumbs is not None else 'unavailable'}")
+        if org_present:
+            observations.append("organization cache present")
+        add_check(
+            "claude_sentry_cache", "warn",
+            "Sentry cache metadata (" + ", ".join(observations) + "). Fully quit Claude.app "
+            "before reviewing and clearing scope_v3.json, dump-organizations.json and queue/ together.",
+            details,
+        )
+    else:
+        add_check("claude_sentry_cache", "pass", "No queued Sentry entries or persisted context found", details)
+
+
+def optional_command_output(command, *args):
+    if not command:
+        return None
+    try:
+        result = subprocess.run([command, *args], capture_output=True, text=True, errors="replace",
+                                timeout=6, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def check_duet_widget():
+    if not (sys.platform == "darwin" or os.environ.get("AUDIT_PLUGINKIT_CMD") or os.environ.get("AUDIT_PS_CMD")):
+        add_check("claude_duet_widget", "skip", "Claude Duet widget check is macOS-only",
+                  {"reason": "unsupported_platform"})
+        return
+
+    # Report only the election state and the exact executable match. Registration
+    # with the default election permits use but does not imply a widget was placed.
+    plugins = optional_command_output(PLUGINKIT_CMD, "-m", "-i", WIDGET_ID)
+    processes = optional_command_output(PS_CMD, "-axo", "comm=")
+    elections = set()
+    for line in (plugins or "").splitlines():
+        match = re.fullmatch(r"\s*([+!=?\-]?)\s*" + re.escape(WIDGET_ID) + r"(?:\([^)]*\))?\s*", line)
+        if match:
+            elections.add(match[1].strip())
+    enabled = bool(elections & {"", "+", "!"}) if plugins is not None else None
+    running = (any(os.path.basename(line.strip()) == WIDGET_EXECUTABLE for line in processes.splitlines())
+               if processes is not None else None)
+    details = {"enabled": enabled, "running": running, "registered": bool(elections) if plugins is not None else None}
+    if enabled or running:
+        add_check(
+            "claude_duet_widget", "warn",
+            f"Claude Duet widget is permitted or running. If unused, run pluginkit -e ignore -i {WIDGET_ID}. "
+            f"Restore the default election with pluginkit -e default -i {WIDGET_ID}. "
+            "The use election explicitly enables the widget. These elections preserve the app signature "
+            "(check with codesign --verify --strict).",
+            details,
+        )
+    elif not claude_duet_installed and not elections:
+        add_check("claude_duet_widget", "skip", "Claude Duet widget was not found", details)
+    elif enabled is None or running is None or "?" in elections:
+        add_check("claude_duet_widget", "skip", "Claude Duet widget state could not be fully verified", details)
+    else:
+        add_check("claude_duet_widget", "pass", "Claude Duet widget is inactive", details)
 
 
 def strict_bool(val):
@@ -1756,7 +1886,7 @@ def validate_pac_content(pac_text):
         if d not in lowered_strings and not any(s.endswith("." + d) for s in lowered_strings)
     ]
     missing_recommended_domains = [
-        d for d in RECOMMENDED_VERIFICATION_TELEMETRY_DOMAINS
+        d for d in RECOMMENDED_PAC_DOMAINS
         if d not in lowered_strings and not any(s.endswith("." + d) for s in lowered_strings)
     ]
 
@@ -1814,14 +1944,14 @@ def check_pac():
             add_check(
                 "pac",
                 "warn",
-                f"PAC file verified fail-closed for 127.0.0.1:{PORT}, but missing {details['missingRecommendedDomainsCount']} recommended verification/telemetry domain(s): {missing_list}",
+                f"PAC file verified fail-closed for 127.0.0.1:{PORT}, but missing {details['missingRecommendedDomainsCount']} recommended related domain(s): {missing_list}",
                 details,
             )
         else:
             add_check(
                 "pac",
                 "pass",
-                f"PAC file verified fail-closed for 127.0.0.1:{PORT} with zero DIRECT fallback and all recommended verification/telemetry domains",
+                f"PAC file verified fail-closed for 127.0.0.1:{PORT} with zero DIRECT fallback and all recommended related domains",
                 details,
             )
         return
@@ -1839,11 +1969,10 @@ def check_pac():
     details = {"mode": "live", "pacPort": PAC_PORT}
 
     # 1. Inspect macOS system PAC configuration via scutil --proxy when available.
-    scutil_resolved = shutil.which(SCUTIL_CMD) if os.sep not in SCUTIL_CMD else (SCUTIL_CMD if os.path.exists(SCUTIL_CMD) else None)
-    if scutil_resolved:
+    if SCUTIL_CMD:
         try:
             sc_proc = subprocess.run(
-                [scutil_resolved, "--proxy"],
+                [SCUTIL_CMD, "--proxy"],
                 capture_output=True,
                 text=True,
                 timeout=6,
@@ -1903,14 +2032,14 @@ def check_pac():
         add_check(
             "pac",
             "warn",
-            f"Local PAC on 127.0.0.1:{PAC_PORT} verified fail-closed for 127.0.0.1:{PORT}, but missing {details['missingRecommendedDomainsCount']} recommended verification/telemetry domain(s): {missing_list}",
+            f"Local PAC on 127.0.0.1:{PAC_PORT} verified fail-closed for 127.0.0.1:{PORT}, but missing {details['missingRecommendedDomainsCount']} recommended related domain(s): {missing_list}",
             details,
         )
     else:
         add_check(
             "pac",
             "pass",
-            f"Local PAC on 127.0.0.1:{PAC_PORT} verified fail-closed for 127.0.0.1:{PORT} with zero DIRECT fallback and all recommended verification/telemetry domains",
+            f"Local PAC on 127.0.0.1:{PAC_PORT} verified fail-closed for 127.0.0.1:{PORT} with zero DIRECT fallback and all recommended related domains",
             details,
         )
 
@@ -2560,6 +2689,10 @@ def check_flclash_runtime():
 
 check_software()
 check_listener()
+check_default_proxy_ports()
+check_desktop_bundle()
+check_sentry_cache()
+check_duet_widget()
 check_settings()
 check_hosts_file()
 check_lulu_preferences()

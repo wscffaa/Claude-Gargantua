@@ -67,7 +67,7 @@ Keep the client you already use. If you use neither, take Clash Party: the maint
 | | Clash Party | FlClash |
 |---|---|---|
 | How Claude Desktop reaches the port | Local PAC file | TUN, only in rule mode with the relay script attached to the active profile |
-| Choosing a node | Automatic failover, ending in `REJECT` | By hand from the menu bar, starting at `REJECT` |
+| Choosing a node | Dedicated primary and backup with [probe failure behavior](skills/claude-ip-shield/references/local-privacy.md#dedicated-route-admission) | Starts at `REJECT`. Enable dedicated failover from the menu bar. |
 | What the firewall blocks | Everything the listed Claude apps send outside the proxy | Direct traffic to Anthropic's published address ranges only |
 | `sudo` | Not needed; you approve the LuLu extension in System Settings | Needed for the `pf` rules |
 | Separate browser | Not included | Optional Chrome profile fixed to the port |
@@ -153,6 +153,9 @@ With LuLu, rules cover Claude Desktop, Claude Helper, Claude Duet (`Aibo`), and 
 </p>
 
 ---
+
+Keep the general port separate from the Claude listener and review the first-party privacy controls. See [dual-listener migration](skills/claude-ip-shield/references/local-privacy.md#dual-listener-migration) and [the three web privacy controls](skills/claude-ip-shield/references/local-privacy.md#three-web-privacy-controls).
+
 
 ## Quick Start
 

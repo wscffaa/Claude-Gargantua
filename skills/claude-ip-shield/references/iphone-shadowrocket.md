@@ -30,5 +30,5 @@ Before opening Claude or Claude Duet after any network change, connect Shadowroc
 
 1. Confirm the egress IP matches your intended clean residential node in `🔒 Anthropic`.
 2. Confirm Trust Score is clean and DNS resolution does not leak your local ISP resolver.
-3. Confirm WebRTC UDP does not expose your local ISP IP (STUN ports `3478` and `19302` route through `🔒 Anthropic`) and IPv6 is disabled (`ipv6 = false`).
+3. Confirm WebRTC UDP does not expose your local ISP IP (public STUN ports `3478` and `19302` are rejected after the local CIDR exceptions) and IPv6 is disabled (`ipv6 = false`).
 4. Only after Safari passes, launch the Claude iOS App or Claude Duet iOS App.

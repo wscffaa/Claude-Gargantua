@@ -11,7 +11,7 @@ Every workflow starts with the strictly read-only script `skills/claude-ip-shiel
 | Target | Exact Scope Modified | Backup & Guardrail |
 |---|---|---|
 | Clash Party Override (`clash-party-override.js` / `.yaml`) | Adds dedicated loopback listener `127.0.0.1:17896`, `REJECT`-terminated fallback group, and top Claude/Aibo routing rules | Saved as a separate local override; existing subscription profiles remain untouched |
-| Clash Party System PAC (`clash-party.pac`) | Serves `http://127.0.0.1:10000/pac` routing 18 Anthropic/OAuth/FCM/compliance endpoints strictly to `PROXY 127.0.0.1:17896` | Standalone PAC template; reversible in one click in Clash Party System Proxy settings |
+| Clash Party System PAC (`clash-party.pac`) | Serves `http://127.0.0.1:10000/pac` routing 26 Anthropic/OAuth/FCM/compliance endpoints strictly to `PROXY 127.0.0.1:17896` | Standalone PAC template; reversible in one click in Clash Party System Proxy settings |
 | `~/.claude/settings.json` | Merges only the 6 allowlisted `env` keys (`HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`, `NO_PROXY`, `no_proxy`) | Clash Party: manual backup before editing. FlClash `setup.sh`: backs up an existing file to `~/.claude/settings.json.claude-egress-*.bak`, replaces it in one atomic step, and stops without writing if the file changed during the install |
 | LuLu v4.6.0+ Preferences & Rules (Clash Party) | Sets `passiveMode=true`, `passiveModeAction=0`, `passiveModeRules=0`, `allowLocalHost=false`, `useAllowList=false`, and per-signature rules for Anthropic `Q6L2SF6YDW` binaries | Configured directly via the LuLu UI and backed up via LuLu's native Export Rules action |
 | FlClash user-space files (`flclash/setup.sh`) | Writes `~/.config/claude-egress/`, `~/Library/LaunchAgents/local.claude-egress.core.plist`, `~/Library/LaunchAgents/local.claude-egress.menu.plist`, `~/Applications/Claude Route.app`, and `~/Applications/Claude Browser.app` | Refuses symlink/hardlink/foreign-owned plists and non-socket `control.sock`; validates single-listener `REJECT`-first config; snapshots replaced apps/plists and preserves snapshots if restore fails. Runs without `sudo` |
@@ -20,7 +20,7 @@ Every workflow starts with the strictly read-only script `skills/claude-ip-shiel
 ## What Is Never Read, Printed, Logged, or Touched
 
 - No credential or secret access: `audit_claude_ip.sh` and the skill never read, print, log, or transmit API keys (`ANTHROPIC_API_KEY`), auth tokens, proxy usernames/passwords, browser cookies, subscription URLs, or node names.
-- No raw diagnostic leaks: `--json` and text reports emit only sanitized booleans, counts, and enums (`schemaVersion: 1`), never raw proxy URLs, `NO_PROXY` hostnames, active LuLu profile names, raw `curl` stderr, raw `main.log` lines, or user IPs.
+- No raw diagnostic leaks: `--json` and text reports emit only sanitized booleans, counts, status values, and version numbers (`schemaVersion: 1`), never raw proxy URLs, `NO_PROXY` hostnames, active LuLu profile names, raw `curl` stderr, raw `main.log` lines, or user IPs.
 - No raw hosts or base-URL echoes: `audit_claude_ip.sh` reports only matched domain names, counts, booleans, and domain categories; it never prints full `ANTHROPIC_BASE_URL` values, credentials, hosts file comments, or arbitrary addresses, and it never edits `/etc/hosts`.
 - No privilege escalation: `audit_claude_ip.sh` never invokes `sudo` and never writes to disk; when root-owned LuLu files cannot be read, it exits `3` (`unverified`) rather than escalating privileges or faking a pass.
 - No unrelated host changes or telemetry: unrelated macOS apps, system files, SSH keys, and shell profiles are never modified, and the tool makes no analytics or phone-home requests.
@@ -30,6 +30,8 @@ Every workflow starts with the strictly read-only script `skills/claude-ip-shiel
 The proxy, PAC/relay rules, LuLu, and `pf` control where Claude connects and block direct fallbacks, but they cannot inspect or stop data sent inside allowed requests such as prompts, files, account identifiers, working directory, git context, or login email. Telemetry flags and a custom `ANTHROPIC_BASE_URL` do not remove model-request data or all background traffic; see [architecture-and-layers.md](skills/claude-ip-shield/references/architecture-and-layers.md#network-layer-boundary) for the full boundary and `includeGitInstructions` options.
 
 If you use `claude remote-control`, variables that disable nonessential traffic or feature flags (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, `DISABLE_GROWTHBOOK`) and a non-Anthropic `ANTHROPIC_BASE_URL` make it unavailable; see the [remote-control trade-off](skills/claude-ip-shield/references/architecture-and-layers.md#claude-remote-control-trade-off) for `DISABLE_TELEMETRY`/`DO_NOT_TRACK` versions and Trusted Devices.
+
+Preserve vendor signing and same-origin TLS. See [official app integrity](skills/claude-ip-shield/references/local-privacy.md#preserve-the-official-macos-app) and [input boundaries](skills/claude-ip-shield/references/local-privacy.md#before-you-press-send).
 
 ## Human-Only OS Approval Gates
 

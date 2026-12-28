@@ -4,6 +4,23 @@ All notable changes to `Claude-Gargantua` (formerly `claude-ip-shield`) are docu
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-28
+
+### Added
+
+- Read-only warnings for common proxy listeners, Claude Desktop bundle version and `umber-finch.bin`, Sentry cache presence and counts, and Claude Duet widget status. The audit schema and exit codes are unchanged.
+- A bilingual [migration and privacy guide](skills/claude-ip-shield/references/local-privacy.md) for dual listeners, official privacy settings, signed macOS builds, and data handling before submission.
+
+### Changed
+
+- Aligned the Claude verification and FCM domain rules across Clash Party, FlClash, PAC and Shadowrocket. Local CIDR exceptions come before public STUN rejection. FlClash's default private core template uses the exclusive primary and backup chain behind its manual Block switch. Existing private node files remain usable. mihomo v1.19.34 retries the dedicated primary when every probe fails. A down primary fails the dial, and the FlClash Block switch rejects unconditionally.
+- Linked the Clash Party PAC general route to `%mixed-port%`, with `17890` for static copies, and kept the dedicated route on `17896`.
+- Registered the bilingual v1.5.0 release notes and guide in the 64-file Option B export. The release workflow includes the Markdown notes in the downloadable, checksummed assets. A rerun verifies the five published files and release body byte for byte.
+
+### Fixed
+
+- Resolve macOS `netstat`, `scutil` and `pluginkit` directly from system paths. Use the platform-specific `netstat` flags and retain the loopback handshake fallback if no socket inventory is available.
+
 ## [1.4.0] - 2026-12-27
 
 ### Added

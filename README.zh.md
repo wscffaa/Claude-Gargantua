@@ -67,7 +67,7 @@ macOS 上只有一套四层设计。你只需选一个代理客户端，防火�
 | | Clash Party | FlClash |
 |---|---|---|
 | Claude Desktop 怎么走到这个端口 | 本地 PAC 文件 | TUN，必须处于规则模式，且当前配置挂了中继脚本 |
-| 怎么选节点 | 自动切换，最后一项是 `REJECT` | 在菜单栏手动选，初始为 `REJECT` |
+| 怎么选节点 | 独享主备，详见[探活失败行为](skills/claude-ip-shield/references/local-privacy.zh.md#dedicated-route-admission) | 初始为 `REJECT`，在菜单栏启用专用备用链 |
 | 防火墙拦什么 | 列出的 Claude 应用在代理之外的所有流量 | 只拦发往 Anthropic 公布网段的直连 |
 | 是否需要 `sudo` | 不需要，但要在系统设置里批准 LuLu 扩展 | 需要，用来装 `pf` 规则 |
 | 独立浏览器 | 没有 | 可选，一个固定走这个端口的 Chrome 配置 |
@@ -153,6 +153,9 @@ macOS 上只有一套四层设计。你只需选一个代理客户端，防火�
 </p>
 
 ---
+
+将通用端口与 Claude 专用口分开，并核对官方隐私设置。见[双监听迁移](skills/claude-ip-shield/references/local-privacy.zh.md#dual-listener-migration)与[网页端三项隐私设置](skills/claude-ip-shield/references/local-privacy.zh.md#three-web-privacy-controls)。
+
 
 ## 快速开始
 

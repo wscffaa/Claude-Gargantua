@@ -23,6 +23,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 ROOT = Path(__file__).resolve().parents[1]
 HERE = ROOT / "skills/claude-ip-shield/flclash"
@@ -100,13 +101,17 @@ class HealthServer:
 
     def __init__(self):
         head_seen = self.head_seen = threading.Event()
+        replies_enabled = self.replies_enabled = threading.Event()
+        replies_enabled.set()
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_HEAD(self):
+                head_seen.set()
+                if not replies_enabled.wait(4):
+                    return
                 self.send_response(200)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
-                head_seen.set()
 
             def log_message(self, format, *args):
                 pass
@@ -135,6 +140,7 @@ class Socks:
         self.udp_packets = []
         self.changed = threading.Condition()
         self.health_port = health_port
+        self.health_seen = threading.Event()
         self.sock = socket.create_server(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
         # A short timeout lets close() end the accept loop on every platform.
@@ -186,6 +192,7 @@ class Socks:
                 if (host, port) == ("127.0.0.1", self.health_port):
                     with socket.create_connection((host, port), 3) as upstream:
                         upstream.sendall(conn.recv(4096))
+                        self.health_seen.set()
                         conn.sendall(upstream.recv(4096))
                 elif host != Core.SENTINEL:
                     self._record(self.hosts, host)
@@ -317,7 +324,10 @@ class RelayScript(unittest.TestCase):
         self.assertEqual(out["rules"][-2:], self.base["rules"])
         self.assertEqual(out["proxies"][-1], {"name": "claude-relay-local", "type": "socks5",
                                              "server": "127.0.0.1", "port": 17896, "udp": False})
-        self.assertFalse([r for r in out["rules"][:-2] if "DIRECT" in r])
+        direct = [r for r in out["rules"][:-2] if ",DIRECT," in r]
+        self.assertTrue(direct)
+        self.assertTrue(all(r.startswith(("IP-CIDR,", "IP-CIDR6,")) for r in direct))
+        self.assertEqual(out["rules"][:len(direct)], direct)
 
     def test_includes_all_published_inbound_ranges(self):
         out = json.loads(relay(self.base).stdout)
@@ -416,39 +426,118 @@ class Routing(unittest.TestCase):
         self.assertEqual(set(self.b.hosts), {TEST_HOSTS["example.com"]})
         self.assertEqual((self.a.udp_packets, self.b.udp_packets), ([], []))
 
-    def test_egress_is_closed_by_default_and_never_fails_over(self):
+    def start_dedicated_core(self):
         port = free_port()
-        text = (HERE / "egress.example.yaml").read_text(encoding="utf-8")
-        # Info logging on this copy only, no binding to a physical interface, and a free port.
-        for old, new in (("log-level: warning", "log-level: info"), ("interface-name: en0\n", ""),
-                         ("#en0", ""), ("17896", str(port)),
-                         ('"<YOUR_NODE_A_SERVER>"\n    port: 1080', f"127.0.0.1\n    port: {self.a.port}"),
-                         ('"<YOUR_NODE_B_SERVER>"\n    port: 1080', f"127.0.0.1\n    port: {self.b.port}")):
-            self.assertIn(old, text)
-            text = text.replace(old, new)
-        core = self.start_core(text, port)
-
-        tcp(port, "claude.ai")
-        self.assert_logged(core, r"\[TCP\].*claude\.ai:443 using claude-egress\[REJECT\]" + LOG_END)
-        self.assertEqual((self.a.hosts, self.b.hosts), ([], []))
+        config = load_yaml_via_ruby((HERE / "egress.example.yaml").read_text(encoding="utf-8"))
+        config["log-level"] = "info"
+        config.pop("interface-name", None)
+        config["dns"] = {"enable": False}
+        config["listeners"][0]["port"] = port
+        config["proxy-groups"][1]["url"] = f"http://127.0.0.1:{self.hc.port}/"
+        for node, stub in zip(config["proxies"], (self.a, self.b)):
+            node.update(server="127.0.0.1", port=stub.port)
+        # If the pinned listener were to fall through to normal routing, this
+        # reachable SOCKS server would observe the request.
+        everyday = Socks(self.hc.port)
+        self.addCleanup(everyday.close)
+        config["proxies"].append({"name": "everyday", "type": "socks5", "server": "127.0.0.1", "port": everyday.port})
+        config["rules"] = ["MATCH,everyday"]
+        core = self.start_core(json.dumps(config, ensure_ascii=False), port)
 
         control = http.client.HTTPConnection("localhost")
         control.sock = socket.socket(socket.AF_UNIX)
         self.addCleanup(control.close)
         control.sock.settimeout(3)
         control.sock.connect(str(core.dir / "control.sock"))
-        control.request("PUT", "/proxies/claude-egress", json.dumps({"name": "residential-a"}),
-                        {"Content-Type": "application/json"})
-        self.assertEqual(control.getresponse().status, 204)
+
+        def call(method, path, route=None):
+            body = json.dumps({"name": route}) if route else None
+            control.request(method, path, body, {"Content-Type": "application/json"})
+            res = control.getresponse()
+            return res.status, json.loads(raw) if (raw := res.read()) else None
+
+        return port, core, everyday, call
+
+    def check_dedicated_delays(self, call):
+        query = urlencode({"timeout": 800, "url": f"http://127.0.0.1:{self.hc.port}/"})
+        return call("GET", f"/group/{quote('🔒 Anthropic', safe='')}/delay?{query}")
+
+    def assert_selected(self, call, group, member):
+        status, state = call("GET", f"/proxies/{quote(group, safe='')}")
+        self.assertEqual(status, 200, state)
+        self.assertEqual(state["now"], member, state)
+
+    def test_egress_starts_blocked_then_fails_over_only_to_backup(self):
+        port, core, everyday, call = self.start_dedicated_core()
+        self.assert_selected(call, "claude-egress", "REJECT")
+        tcp(port, "claude.ai")
+        self.assert_logged(core, r"\[TCP\].*claude\.ai:443 using claude-egress\[REJECT\]" + LOG_END)
+        self.assertEqual((self.a.hosts, self.b.hosts, everyday.hosts), ([], [], []))
+
+        self.assertEqual(call("PUT", "/proxies/claude-egress", "🔒 Anthropic")[0], 204)
+        self.assert_selected(call, "🔒 Anthropic", "residential-a")
         tcp(port, "claude.ai")
         self.assertTrue(self.a.wait_tcp({"claude.ai"}), core.output())
+        self.assertEqual(self.b.hosts, [])
 
-        # With node A gone, new connections must fail instead of moving to node B.
         self.a.close()
+        status, delays = self.check_dedicated_delays(call)
+        self.assertEqual(status, 200, delays)
+        self.assertIn("residential-b", delays)
+        self.assert_selected(call, "🔒 Anthropic", "residential-b")
+        tcp(port, "claude.ai")
+        self.assertTrue(self.b.wait_tcp({"claude.ai"}), core.output())
+
+        self.b.close()
+        status, delays = self.check_dedicated_delays(call)
+        self.assertEqual(status, 504, delays)
+        self.assertEqual(delays["message"], "get delay: all proxies timeout")
+        self.assert_selected(call, "🔒 Anthropic", "residential-a")
+
+        # A reachable local HTTP service would answer if the request went DIRECT.
+        direct_target = HealthServer()
+        self.addCleanup(direct_target.close)
+        before = len(core.output())
+        with socket.create_connection(("127.0.0.1", port), 3) as client:
+            socks_request(client, 1, "127.0.0.1", direct_target.port)
+            try:
+                client.sendall(b"HEAD / HTTP/1.0\r\n\r\n")
+                client.settimeout(1)
+                response = client.recv(1)
+            except (socket.timeout, ConnectionResetError):
+                response = b""
+            self.assertEqual(response, b"", core.output())
+        self.assert_logged(
+            core,
+            rf"\[TCP\] dial claude-egress .*127\.0\.0\.1:{direct_target.port} error: .*127\.0\.0\.1:{self.a.port}",
+            after=before,
+        )
+        self.assertFalse(direct_target.head_seen.is_set())
+        self.assertEqual((self.a.hosts, self.b.hosts, everyday.hosts), (["claude.ai"], ["claude.ai"], []))
+
+    def test_egress_retries_primary_when_only_probes_timeout(self):
+        self.hc.replies_enabled.clear()
+        port, core, everyday, call = self.start_dedicated_core()
+        self.assertEqual(call("PUT", "/proxies/claude-egress", "🔒 Anthropic")[0], 204)
+        status, delays = self.check_dedicated_delays(call)
+        self.assertTrue(self.hc.wait_head(), "the health endpoint must receive a request before timing out")
+        self.assertTrue(self.a.health_seen.is_set(), "primary SOCKS must forward a health request")
+        self.assertTrue(self.b.health_seen.is_set(), "backup SOCKS must forward a health request")
+        self.assertEqual(status, 504, delays)
+        self.assertEqual(delays["message"], "get delay: all proxies timeout")
+        self.assert_selected(call, "🔒 Anthropic", "residential-a")
+
+        tcp(port, "claude.ai")
+        self.assertTrue(self.a.wait_tcp({"claude.ai"}), core.output())
+        self.assertEqual((self.b.hosts, everyday.hosts), ([], []))
+
+        self.assertEqual(call("PUT", "/proxies/claude-egress", "REJECT")[0], 204)
+        self.assert_selected(call, "claude-egress", "REJECT")
+        self.a.clear()
         before = len(core.output())
         tcp(port, "claude.ai")
-        self.assert_logged(core, r"\[TCP\] dial .*claude\.ai:443 error: ", after=before)
-        self.assertEqual(self.b.hosts, [])
+        self.assert_logged(core, r"\[TCP\].*claude\.ai:443 using claude-egress\[REJECT\]" + LOG_END, after=before)
+        self.assertEqual((self.a.hosts, self.b.hosts, everyday.hosts), ([], [], []))
 
     def run_udp_case(self, cfg):
         """Send TCP and UDP for both Claude domains, and check that TCP always uses the protected node."""
@@ -491,8 +580,10 @@ class Routing(unittest.TestCase):
         """build(base config) must return a config that keeps TCP on the protected node and rejects all Claude UDP."""
         for protected_udp in (False, True):
             with self.subTest(protected_udp=protected_udp):
-                base = self.config([("claude-node", self.a, protected_udp), ("everyday-udp", self.b, True)],
-                                   ["MATCH,everyday-udp"])
+                backup = Socks(self.hc.port)
+                self.addCleanup(backup.close)
+                base = self.config([("claude-node", self.a, protected_udp), ("claude-backup", backup, protected_udp),
+                                    ("everyday-udp", self.b, True)], ["MATCH,everyday-udp"])
                 core = self.run_udp_case(build(base))
                 self.assert_logged(
                     core,
@@ -505,7 +596,7 @@ class Routing(unittest.TestCase):
         code = (
             "const {main}=require(process.argv[1]);let s='';process.stdin.on('data',d=>s+=d).on('end',()=>"
             "process.stdout.write(JSON.stringify(main(JSON.parse(s),"
-            "{group:'Claude-Shield',proxies:['claude-node'],port:Number(process.argv[2])}))));"
+            "{group:'Claude-Shield',proxies:['claude-node','claude-backup'],port:Number(process.argv[2])}))));"
         )
 
         def build(base):
@@ -522,11 +613,11 @@ class Routing(unittest.TestCase):
         parsed = load_yaml_via_ruby(
             (TEMPLATES / "clash-party-override.yaml").read_text(encoding="utf-8")
             .replace("<YOUR_CLAUDE_FAIL_CLOSED_GROUP>", "Claude-Shield")
-            .replace('      - "<YOUR_CLEAN_RESIDENTIAL_NODE_1>"\n      - "<YOUR_CLEAN_RESIDENTIAL_NODE_2>"', '      - "claude-node"')
+            .replace('      - "<YOUR_CLEAN_RESIDENTIAL_NODE_1>"\n      - "<YOUR_CLEAN_RESIDENTIAL_NODE_2>"', '      - "claude-node"\n      - "claude-backup"')
         )
         group = parsed["+proxy-groups"][0]
         self.assertEqual((group["type"], group["proxies"], group["empty-fallback"]),
-                         ("fallback", ["claude-node", "REJECT"], "REJECT"))
+                         ("fallback", ["claude-node", "claude-backup", "REJECT"], "REJECT"))
         self.assert_override_rejects_udp(lambda base: {
             **base, "proxy-groups": [self.protected_group(group)], "rules": [*parsed["+rules"], *base["rules"]],
         })
@@ -601,6 +692,28 @@ class SetupValidationAndSettings(unittest.TestCase):
         for label, change in cases.items():
             with self.subTest(label=label):
                 self.assertNotEqual(self.validate(json.dumps({**valid(), **change})).returncode, 0)
+
+    def test_validate_dedicated_fallback_members_and_preserve_legacy_selector(self):
+        sample = load_yaml_via_ruby((HERE / "egress.example.yaml").read_text(encoding="utf-8"))
+        result = self.validate(json.dumps(sample, ensure_ascii=False))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        selector, chain = sample["proxy-groups"]
+        proxies = sample["proxies"]
+        cases = {
+            "fallback-direct": {"proxy-groups": [selector, {**chain, "proxies": ["residential-a", "DIRECT", "REJECT"]}]},
+            "fallback-duplicate": {"proxy-groups": [selector, {**chain, "proxies": ["residential-a", "residential-a", "REJECT"]}]},
+            "fallback-reject-first": {"proxy-groups": [selector, {**chain, "proxies": ["REJECT", "residential-a", "residential-b"]}]},
+            "fallback-provider": {"proxy-groups": [selector, {**chain, "use": ["pool"]}]},
+            "selector-extra-route": {"proxy-groups": [{**selector, "proxies": ["REJECT", "🔒 Anthropic", "residential-a"]}, chain]},
+            "direct-type": {"proxies": [{**proxies[0], "type": "direct"}, proxies[1]]},
+            "dialer-proxy": {"proxies": [{**proxies[0], "dialer-proxy": "pool"}, proxies[1]]},
+        }
+        for label, changes in cases.items():
+            with self.subTest(label=label):
+                self.assertNotEqual(self.validate(json.dumps({**sample, **changes}, ensure_ascii=False)).returncode, 0)
+        sample["proxy-groups"] = [{**selector, "proxies": ["REJECT", "residential-a", "residential-b"]}]
+        result = self.validate(json.dumps(sample, ensure_ascii=False))
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_pin_cli_refuses_concurrent_changes_and_keeps_backups(self):
         script = (HERE / "setup.sh").read_text(encoding="utf-8")
@@ -840,6 +953,7 @@ esac
         text = self.config.read_text()
         for letter in "AB":
             text = text.replace(f"<YOUR_NODE_{letter}_SERVER>", "127.0.0.1")
+        text = text.replace("https://api.anthropic.com/v1/models", "http://127.0.0.1:1/")
         self.config.write_text(text)
 
     def write_settings(self):
@@ -1026,8 +1140,8 @@ esac
                                   capture_output=True, text=True)
 
         self.assertEqual(route("--select", "DIRECT").returncode, 1)
-        self.assertEqual(route("--select", "residential-b").stdout.strip(), "residential-b")
-        self.assertEqual(route("--status").stdout.strip(), "residential-b")
+        self.assertEqual(route("--select", "🔒 Anthropic").stdout.strip(), "🔒 Anthropic")
+        self.assertEqual(route("--status").stdout.strip(), "🔒 Anthropic")
 
         self.assertEqual(self.run_setup("uninstall").returncode, 0)
         self.assertFalse(app.exists())
@@ -1036,7 +1150,7 @@ esac
         # A reinstall keeps the nodes and the last selected route.
         again = self.run_setup("install")
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
-        self.assertIn("Current route: residential-b", again.stdout)
+        self.assertIn("Current route: 🔒 Anthropic", again.stdout)
         self.assertEqual(route("--select", "REJECT").stdout.strip(), "REJECT")
 
 

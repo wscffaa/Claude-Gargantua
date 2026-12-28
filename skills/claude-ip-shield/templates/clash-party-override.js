@@ -1,18 +1,18 @@
 /**
  * Clash Party JavaScript Override for claude-ip-shield (recommended primary override).
  *
- * Replace CLAUDE_GROUP and every placeholder in CLAUDE_PROXIES with static proxy
+ * Replace CLAUDE_GROUP and every placeholder in CLAUDE_PROXIES with two distinct, exclusive static proxy
  * node names defined under config.proxies before binding this override to your
- * active Clash Party profile. (mihomo resolves proxy-group `proxies:` entries
- * exclusively against static config.proxies; provider-backed groups require `use:`
- * explicitly.)
+ * active Clash Party profile. Use exclusive nodes without dialer-proxy.
+ * Keep provider groups, shared nodes and shared residential pools separate.
  *
  * Explicit lockdown mode: set CLAUDE_PROXIES = [] to emit ["REJECT"] only (all
  * Claude egress blocked). Leaving any <YOUR_...> placeholder unreplaced throws an
  * Error immediately so misconfigured profiles fail loud instead of silently loading.
  *
- * Fail-closed invariant: DIRECT is always stripped, REJECT is always appended last,
- * and empty-fallback is set to REJECT for mihomo builds that support it.
+ * The only enabled route is primary, then backup, then REJECT. On mihomo
+ * v1.19.34 the group retries the primary when every probe fails. A dead
+ * primary tunnel fails the request. Use explicit lockdown to reject all traffic.
  */
 
 const CLAUDE_GROUP = "<YOUR_CLAUDE_FAIL_CLOSED_GROUP>";
@@ -23,6 +23,8 @@ const CLAUDE_PROXIES = [
 ];
 
 const PLACEHOLDER_RE = /<YOUR_[^>]+>/;
+const BUILTIN_OUTBOUNDS = new Set(["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL"]);
+const DISALLOWED_TYPES = new Set(["direct", "dns", "reject", "pass"]);
 
 function assertNoPlaceholder(value, label) {
   if (typeof value !== "string" || !value.trim() || PLACEHOLDER_RE.test(value)) {
@@ -32,30 +34,35 @@ function assertNoPlaceholder(value, label) {
   }
 }
 
-function buildFailClosedProxies(candidates, availableProxyNames = null) {
+function buildFailClosedProxies(candidates, availableProxies = null) {
   if (!Array.isArray(candidates)) {
     throw new Error("claude-ip-shield: CLAUDE_PROXIES must be an array (use [] for explicit lockdown mode)");
   }
 
-  const seen = new Set();
-  const list = [];
+  if (candidates.length === 0) {
+    return ["REJECT"];
+  }
+  if (candidates.length !== 2 || candidates[0] === candidates[1]) {
+    throw new Error("claude-ip-shield: configure exactly two distinct dedicated nodes (primary and backup)");
+  }
+
   for (const name of candidates) {
-    if (name === "DIRECT" || name === "REJECT") {
-      continue;
-    }
     assertNoPlaceholder(name, "CLAUDE_PROXIES");
-    if (availableProxyNames && !availableProxyNames.has(name)) {
-      throw new Error(
-        `claude-ip-shield: proxy '${name}' in CLAUDE_PROXIES was not found in config.proxies`
-      );
+    if (BUILTIN_OUTBOUNDS.has(name.toUpperCase())) {
+      throw new Error("claude-ip-shield: built-in outbounds are not dedicated proxy nodes");
     }
-    if (!seen.has(name)) {
-      seen.add(name);
-      list.push(name);
+    if (!availableProxies || !availableProxies.has(name)) {
+      throw new Error("claude-ip-shield: a dedicated proxy node was not found in config.proxies");
+    }
+    const proxy = availableProxies.get(name);
+    if (DISALLOWED_TYPES.has(String(proxy.type).toLowerCase())) {
+      throw new Error("claude-ip-shield: direct and other non-proxy outbound types are not allowed");
+    }
+    if (proxy["dialer-proxy"] != null) {
+      throw new Error("claude-ip-shield: dedicated proxy nodes must not set dialer-proxy");
     }
   }
-  list.push("REJECT");
-  return list;
+  return [...candidates, "REJECT"];
 }
 
 function buildTopRules(groupName) {
@@ -84,13 +91,37 @@ function buildTopRules(groupName) {
     "DOMAIN-SUFFIX,growthbook.io",
     "DOMAIN-SUFFIX,intercom.io",
     "DOMAIN-SUFFIX,intercom.com",
+    "DOMAIN-SUFFIX,siftscience.com",
+    "DOMAIN-SUFFIX,net.coffee",
+    "DOMAIN-SUFFIX,hcaptcha.com",
+    "DOMAIN-SUFFIX,accounts.google.com",
+    "DOMAIN-SUFFIX,waa-pa.clients6.google.com",
+    "DOMAIN-SUFFIX,fcmtoken.googleapis.com",
+    "DOMAIN-SUFFIX,firebaseinstallations.googleapis.com",
+    "DOMAIN-SUFFIX,firebaselogging.googleapis.com",
+    "DOMAIN-SUFFIX,iid.googleapis.com",
+    "DOMAIN-SUFFIX,device-provisioning.googleapis.com",
+    "DOMAIN-SUFFIX,crashlyticsreports-pa.googleapis.com",
+    "DOMAIN-SUFFIX,mcp.stripe.com",
   ];
 
+  // Put local address exceptions before the public STUN block. Keep explicit
+  // x.ai, grok.com and githubcopilot.com rules before generic AI rulesets in
+  // the general profile, with their own non-Claude destinations.
   return [
+    "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+    "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+    "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+    "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+    "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+    "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
+    "IP-CIDR6,::1/128,DIRECT,no-resolve",
+    "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
+    "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
+    "DST-PORT,3478,REJECT",
+    "DST-PORT,19302,REJECT",
     ...matchers.map((matcher) => `AND,((NETWORK,UDP),(${matcher})),REJECT`),
     ...matchers.map((matcher) => `${matcher},${groupName}`),
-    `DST-PORT,3478,${groupName}`,
-    `DST-PORT,19302,${groupName}`,
   ];
 }
 
@@ -103,14 +134,14 @@ function main(config, opts = {}) {
 
   const next = config && typeof config === "object" ? { ...config } : {};
 
-  let availableProxyNames = null;
+  let availableProxies = null;
   const hasProxies = Array.isArray(next.proxies) && next.proxies.length > 0;
 
   if (hasProxies) {
-    availableProxyNames = new Set(
+    availableProxies = new Map(
       next.proxies
         .filter((p) => p && typeof p.name === "string" && p.name.length > 0)
-        .map((p) => p.name)
+        .map((p) => [p.name, p])
     );
   } else if (Array.isArray(proxyCandidates) && proxyCandidates.length > 0) {
     throw new Error(
@@ -118,7 +149,7 @@ function main(config, opts = {}) {
     );
   }
 
-  const resolvedProxies = buildFailClosedProxies(proxyCandidates, availableProxyNames);
+  const resolvedProxies = buildFailClosedProxies(proxyCandidates, availableProxies);
 
   // 1. Inject or replace the dedicated loopback listener pinned to groupName.
   const existingListeners = Array.isArray(next.listeners) ? next.listeners : [];

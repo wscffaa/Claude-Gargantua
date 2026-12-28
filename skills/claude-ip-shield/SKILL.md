@@ -1,7 +1,7 @@
 ---
 name: claude-ip-shield
 description: >-
-  Claude-Gargantua (macOS Primary · No-VM): configure and audit four-layer fail-closed IP leak protection for native Claude Desktop, Claude Duet (Aibo), and Claude Code CLI on 127.0.0.1:17896. One design with two options: Clash Party with LuLu v4.6+, or FlClash with pf rules. Use when setting up, switching clients, verifying, troubleshooting, or rolling back macOS Claude IP isolation.
+  Configure and audit macOS fail-closed egress on 127.0.0.1:17896 for Claude Desktop, Claude Duet (Aibo), and Claude Code. Supports Clash Party with LuLu and FlClash with pf. Includes read-only privacy checks and an iPhone Shadowrocket template.
 ---
 
 # Claude-Gargantua (macOS Primary · No-VM)
@@ -14,7 +14,7 @@ The user makes one choice, the proxy client, and it also decides the firewall. E
 
 | Layer | With Clash Party | With FlClash |
 |---|---|---|
-| 1. Proxy client on `127.0.0.1:17896` (`udp: false`, no `DIRECT`, UDP of matched Claude traffic rejected) | Override plus local PAC at `http://127.0.0.1:10000/pac`; `fallback` group ending in `REJECT` | Dedicated `mihomo` core with a manual selector starting at `REJECT`; `flclash/flclash-relay.js` in rule mode with TUN on |
+| 1. Proxy client on `127.0.0.1:17896` (`udp: false`, no `DIRECT`, UDP of matched Claude traffic rejected) | Override plus local PAC at `http://127.0.0.1:10000/pac`; `fallback` group ending in `REJECT` | Dedicated `mihomo` core starts blocked. Enable dedicated failover from the menu. Use `flclash/flclash-relay.js` in rule mode with TUN on |
 | 2. CLI settings | The 6 proxy keys from `templates/claude-settings.env.json` in `~/.claude/settings.json` | Same keys, written by `flclash/setup.sh install` |
 | 3. Firewall | LuLu v4.6.0+ passive mode, per Claude app | `pf` rules from `flclash/killswitch.sh`, for Anthropic's published address ranges only |
 | 4. Read-only audit | `scripts/audit_claude_ip.sh --client clash-party` | `scripts/audit_claude_ip.sh --client flclash` |
@@ -61,6 +61,7 @@ Only one program can own `127.0.0.1:17896`, and the old protection must stay up 
 - FlClash and `pf` setup, menu bar app, separate browser, and rollback: [references/flclash.md](references/flclash.md) and `flclash/`
 - iPhone Shadowrocket companion guide (rule-level fail-closed boundary): [references/iphone-shadowrocket.md](references/iphone-shadowrocket.md)
 - Live verification checklist, exit codes, and `claude-leak-check` false positives: [references/verification-and-false-positives.md](references/verification-and-false-positives.md)
+- Local port migration, vendor signing, and privacy controls: [references/local-privacy.md](references/local-privacy.md#dual-listener-migration) · [中文](references/local-privacy.zh.md#dual-listener-migration)
 - Clash Party rollback and troubleshooting: [references/rollback-and-troubleshooting.md](references/rollback-and-troubleshooting.md)
 - Read-only audit script: `scripts/audit_claude_ip.sh` (`--help` for flags including `--client auto|clash-party|flclash`, exit codes `0`/`1`/`2`/`3`, and `schemaVersion: 1` JSON schema)
 - Templates: `templates/clash-party-override.js` / `.yaml`, `templates/clash-party.pac`, `templates/claude-settings.env.json`, `templates/lulu-rules.template.json`, `templates/shadowrocket-iphone.conf`

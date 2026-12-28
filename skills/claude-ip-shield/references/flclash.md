@@ -5,7 +5,7 @@
 Use this guide when FlClash is your proxy client. The design is the same as with Clash Party: Claude leaves only through `127.0.0.1:17896`, or not at all. FlClash changes how traffic reaches that port (layer 1) and which firewall blocks the rest (layer 3).
 
 ```text
-Claude Code, Claude Browser ──────────────────────► 127.0.0.1:17896 ► dedicated core ► chosen node or REJECT
+Claude Code, Claude Browser ──────────────────────► 127.0.0.1:17896 ► dedicated core ► dedicated fallback or REJECT
 Claude Desktop ► FlClash TUN ─┬─ Claude rules ────► 127.0.0.1:17896
                               └─ everything else ─► your current subscription
 ```
@@ -41,7 +41,7 @@ Run the commands from the Skill directory (`skills/claude-ip-shield/`). If Clash
    - `Claude Route.app` in `~/Applications`, and `Claude Browser.app` if Chrome is installed
    - the 6 proxy keys in `~/.claude/settings.json`, after backing up an existing file
 3. **Create the node file.** Run `bash flclash/setup.sh install`. The first run creates `~/.config/claude-egress/egress.yaml`, changes nothing else, and exits with code 4.
-4. **Fill in the nodes.** The user replaces the placeholders in their own editor, with nodes they are authorized to use. Do not ask for credentials in chat, and do not print the file. Keep `REJECT` first in the `claude-egress` group and list only nodes defined under `proxies`. Leave the listener, `external-controller-unix`, and `tun` as they are.
+4. **Fill in the nodes.** The user replaces the placeholders in their own editor, with nodes they are authorized to use. Do not ask for credentials in chat, and do not print the file. Keep `REJECT` first in the `claude-egress` switch. Keep the two exclusive static nodes in primary and backup order, followed by `REJECT`, in `🔒 Anthropic`. Leave the listener, `external-controller-unix`, and `tun` as they are.
 5. **Install.** Run `bash flclash/setup.sh install` again. If it rejects the node file, it names the setting to fix. A new install starts on `REJECT`, so Claude is blocked until a route is chosen. A reinstall keeps the last selected route and prints it.
 6. **Finish by hand.** Only the user can do these steps:
    - Pick a route from the shield in the menu bar.
@@ -71,11 +71,12 @@ curl -q -sS --noproxy '' --proxy http://127.0.0.1:17896 --max-time 8 -o /dev/nul
 
 ## Limits
 
+- **All probes fail.** On mihomo v1.19.34, the enabled fallback group tries its dedicated primary when no candidate passes the probe. A working primary still carries requests. A down primary fails the dial. **Block** selects `REJECT` on the outer switch and rejects requests regardless of probe results. See [dedicated route admission](local-privacy.md#dedicated-route-admission).
+
 - **Firewall:** the `pf` rules cover Anthropic's published inbound ranges `160.79.104.0/23`, `153.61.224.0/22`, and `2607:6bc0::/48` (checked 2026-12-27). They do not cover CDN or third-party addresses, and they allow every `utun` interface from 0 to 31, including other VPNs.
-- **Shared domains:** the relay script uses the same 6 process and path rules and 14 domain suffixes as Clash Party. Eight of those domains serve other apps too: `challenges.cloudflare.com`, `arkoselabs.com`, `datadoghq.com`, `statsig.com`, `statsigapi.net`, `growthbook.io`, `intercom.io`, and `intercom.com`. Their UDP is rejected for every app, and their TCP goes through the Claude route, so it fails while that route is blocked or the core is stopped.
-- **STUN ports:** the Clash Party rules for ports `3478` and `19302` are left out. The relay does not carry UDP, so `mihomo` would skip those rules anyway. UDP from the matched Claude processes is still rejected.
-- **Network changes:** the core is bound to the interface that was active when the node file was created. After moving between Wi-Fi and Ethernet, change `interface-name` and the `#en0` suffixes in the node file, then run `install` again.
-- **Browser:** Claude Browser does not change its time zone or language. It prevents accidental direct connections and has no effect on account or regional eligibility.
+- **Shared domains.** The relay uses the same 6 process and path rules and 26 Claude and related domain suffixes as Clash Party. Their UDP is rejected for every app, and TCP uses the dedicated route. An unrelated app contacting one of those shared services will also fail while the dedicated route is blocked.
+- **STUN and local traffic.** Loopback and private CIDRs stay direct before ports `3478` and `19302` are rejected. Keep fake-IP ranges outside these CIDRs. Put explicit `x.ai`, `grok.com` and `githubcopilot.com` routes in the general profile before broad AI rulesets.
+- **Existing installations.** The installer still accepts existing static manual selectors and leaves their node files intact. To adopt dedicated failover, quit all Claude clients, back up the private node file and start from the current [example](../flclash/egress.example.yaml). Replace the placeholders locally, reinstall, then choose `🔒 Anthropic` from the menu. Verify the route and Block before reopening Claude.
 
 ## Switch clients
 

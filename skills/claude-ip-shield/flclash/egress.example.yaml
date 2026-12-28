@@ -20,7 +20,7 @@ external-controller-unix: control.sock
 profile:
   store-selected: true
 proxies:
-  # Any mihomo outbound type works. Use dialer-proxy to chain through a transit node.
+  # Use two distinct exclusive nodes. Keep shared providers and residential pools outside this core.
   - name: residential-a
     type: socks5
     server: "<YOUR_NODE_A_SERVER>"
@@ -32,11 +32,19 @@ proxies:
     port: 1080
     udp: false
 proxy-groups:
-  # Manual selection only. REJECT is first so a lost selection fails closed.
+  # Manual switch. Initial install and Block select REJECT.
   - name: claude-egress
     type: select
     empty-fallback: REJECT
-    proxies: [REJECT, residential-a, residential-b]
+    proxies: [REJECT, "🔒 Anthropic"]
+  # mihomo v1.19.34 retries the primary when all probes fail. A working
+  # primary may still pass traffic. Select REJECT on the outer switch to block.
+  - name: "🔒 Anthropic"
+    type: fallback
+    url: https://api.anthropic.com/v1/models
+    interval: 120
+    empty-fallback: REJECT
+    proxies: [residential-a, residential-b, REJECT]
 listeners:
   - name: claude-only
     type: mixed

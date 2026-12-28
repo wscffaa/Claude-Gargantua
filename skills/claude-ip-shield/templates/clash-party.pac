@@ -13,7 +13,8 @@
  *     billing.stripe.com to the same clean region if needed.
  *   - Loopback, localhost, .local, and RFC1918/link-local/ULA private IPs stay
  *     DIRECT.
- *   - All other traffic routes to Clash Party's mixed port (default 7890).
+ *   - All other traffic uses Clash Party's active mixed port. The client
+ *     renders %mixed-port% when it serves the PAC. A static copy uses 17890.
  *
  * IMPORTANT (LuLu v4.6.0+ with allowLocalHost=false):
  *   When using Clash Party PAC mode on macOS with LuLu allowLocalHost=false,
@@ -23,7 +24,11 @@
  */
 
 var CLAUDE_PROXY = "PROXY 127.0.0.1:17896";
-var DEFAULT_PROXY = "PROXY 127.0.0.1:7890; SOCKS5 127.0.0.1:7890; DIRECT";
+var MIXED_PORT = "%mixed-port%";
+if (!/^\d{1,5}$/.test(MIXED_PORT)) {
+  MIXED_PORT = "17890";
+}
+var DEFAULT_PROXY = "PROXY 127.0.0.1:" + MIXED_PORT + "; SOCKS5 127.0.0.1:" + MIXED_PORT + "; DIRECT";
 
 var CLAUDE_FAIL_CLOSED_DOMAINS = [
   "claude.ai",
@@ -85,7 +90,7 @@ function isPrivateOrLoopbackHost(host) {
     }
     return false;
   }
-  // IPv4 loopback, RFC1918, and link-local literals
+  // IPv4 loopback, RFC1918, RFC6598, and link-local literals
   if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
     var parts = h.split(".");
     var a = parseInt(parts[0], 10);
@@ -93,7 +98,7 @@ function isPrivateOrLoopbackHost(host) {
     if (a === 127 || a === 10) {
       return true;
     }
-    if (a === 172 && b >= 16 && b <= 31) {
+    if ((a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127)) {
       return true;
     }
     if (a === 192 && b === 168) {

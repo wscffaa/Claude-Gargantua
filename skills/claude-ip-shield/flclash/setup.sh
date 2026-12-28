@@ -177,7 +177,7 @@ validate_config() {
   ruby -rdate -ryaml -e '
     cfg_path, listener_name, host, port_s, group_name, sock_name = ARGV
     port = Integer(port_s)
-    cfg = YAML.safe_load(File.read(cfg_path), permitted_classes: [Date, Time, Symbol], aliases: true)
+    cfg = YAML.safe_load(File.read(cfg_path, encoding: "UTF-8"), permitted_classes: [Date, Time, Symbol], aliases: true)
     abort("config must be a mapping") unless cfg.is_a?(Hash)
 
     %w[
@@ -214,13 +214,33 @@ validate_config() {
     abort("missing or duplicate proxy-group #{group_name}") unless matching.length == 1
     g = matching[0]
     abort("proxy-group #{group_name} must be type: select") unless g["type"] == "select"
-    %w[default-selected use include-all include-all-proxies include-all-providers filter exclude-filter exclude-type].each do |dyn|
-      abort("proxy-group #{group_name} must not set #{dyn}") unless g[dyn].nil?
+    dynamic_keys = %w[default-selected use include-all include-all-proxies include-all-providers filter exclude-filter exclude-type]
+    check_static = ->(group) do
+      dynamic_keys.each do |key|
+        abort("proxy-group #{group["name"]} must not set #{key}") unless group[key].nil?
+      end
     end
+    check_static.call(g)
 
     members = g["proxies"]
     abort("proxy-group #{group_name} proxies must be a non-empty list") unless members.is_a?(Array) && !members.empty?
     abort("proxy-group #{group_name} must list REJECT first") unless members[0] == "REJECT"
+
+    route_members = members.drop(1)
+    dedicated_name = "\u{1F512} Anthropic"
+    if group_names.include?(dedicated_name)
+      matching = groups.select { |entry| entry.is_a?(Hash) && entry["name"] == dedicated_name }
+      abort("selector must contain only REJECT and #{dedicated_name}") unless route_members == [dedicated_name]
+      abort("duplicate proxy-group #{dedicated_name}") unless matching.length == 1
+      fallback = matching[0]
+      check_static.call(fallback)
+      chain = fallback["proxies"]
+      unless fallback["type"] == "fallback" && fallback["empty-fallback"] == "REJECT" &&
+             chain.is_a?(Array) && chain.length == 3 && chain.last == "REJECT"
+        abort("#{dedicated_name} must be a fallback with dedicated primary, backup, and REJECT")
+      end
+      route_members = chain.take(2)
+    end
 
     proxies = cfg["proxies"] || []
     abort("proxies must be a list") unless proxies.is_a?(Array)
@@ -228,21 +248,26 @@ validate_config() {
     proxies.each do |p|
       abort("each proxy entry must be a mapping with string name and type") unless p.is_a?(Hash) && p["name"].is_a?(String) && p["type"].is_a?(String)
       abort("duplicate proxy name #{p["name"]}") if proxy_map.key?(p["name"])
-      proxy_map[p["name"]] = p["type"].downcase
+      abort("proxy name duplicates a proxy-group name") if group_names.include?(p["name"])
+      proxy_map[p["name"]] = p
     end
 
     builtin = %w[DIRECT REJECT REJECT-DROP PASS COMPATIBLE GLOBAL]
     banned_types = %w[direct dns reject pass]
     seen = { "REJECT" => true }
-    members[1..].each do |m|
+    route_members.each do |m|
       abort("group member must be a string") unless m.is_a?(String)
       abort("duplicate group member #{m}") if seen.key?(m)
       seen[m] = true
       abort("built-in outbound #{m} is not allowed in #{group_name}") if builtin.include?(m.upcase)
       abort("nested proxy-group #{m} is not allowed in #{group_name}") if group_names.include?(m)
       abort("member #{m} in #{group_name} must be defined under proxies") unless proxy_map.key?(m)
-      t = proxy_map[m]
+      p = proxy_map[m]
+      t = p["type"].downcase
       abort("member #{m} has disallowed outbound type #{t}") if banned_types.include?(t)
+      if group_names.include?(dedicated_name) && !p["dialer-proxy"].nil?
+        abort("member #{m} must be a static dedicated outbound without a dialer-proxy")
+      end
     end
   ' "$config" "$core_listener" "$core_host" "$core_port" "$core_group" "$core_socket"
 }

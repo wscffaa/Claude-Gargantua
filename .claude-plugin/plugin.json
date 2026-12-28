@@ -1,6 +1,6 @@
 {
   "name": "gargantua",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "macOS-primary No-VM four-layer fail-closed IP leak shield for Claude Desktop, Claude Duet (Aibo), and Claude Code CLI (plus iPhone Shadowrocket companion) using Clash Party or FlClash on 127.0.0.1:17896 (REJECT fallback, UDP rejection, identical ~/.claude/settings.json keys), paired with LuLu v4.6+ passive mode or pf rules.",
   "author": {
     "name": "wscffaa",
