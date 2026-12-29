@@ -14,7 +14,7 @@
  *   - Loopback, localhost, .local, and RFC1918/link-local/ULA private IPs stay
  *     DIRECT.
  *   - All other traffic uses Clash Party's active mixed port. The client
- *     renders %mixed-port% when it serves the PAC. A static copy uses 17890.
+ *     replaces the single placeholder below. 17890 is a static example only.
  *
  * IMPORTANT (LuLu v4.6.0+ with allowLocalHost=false):
  *   When using Clash Party PAC mode on macOS with LuLu allowLocalHost=false,

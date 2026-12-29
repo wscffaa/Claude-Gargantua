@@ -6,7 +6,7 @@
 
 ## 双监听迁移
 
-通用代理使用 `127.0.0.1:17890` 等高位回环端口。保留 `127.0.0.1:17896` 作为 Claude 专用口，保留 `127.0.0.1:10000` 作为 Clash Party PAC 服务端口。只读审计检查所有绑定地址上的常见默认 TCP 监听端口。如果专用口采用其中一个默认端口，审计会单独标记。监听状态只用于检查端口配置，无法据此识别进程或协议。
+通用混合端口以本机客户端配置为准。静态 PAC 中的 `127.0.0.1:17890` 仅为示例，使用静态副本前先核对端口。此模板将 `127.0.0.1:17896` 用作 Claude 专用口，将 `127.0.0.1:10000` 用作 PAC 服务端口。只读审计检查所有绑定地址上的常见默认 TCP 监听端口。如果专用口采用其中一个默认端口，审计会单独标记。监听状态只用于检查端口配置，无法据此识别进程或协议。
 
 1. 备份活动代理配置并记录客户端当前设置。查明哪些使用方仍指向旧通用口，涵盖系统 PAC、Git、Shell 与服务环境、IDE 和长期运行的进程。
 2. 在同一套通用分流配置下添加新的回环监听，同时保留旧监听。用无敏感信息的请求分别验证两个端口，再运行审计验证 Claude 专用口。重载配置会重启核心的客户端可能中断已有会话。需要连续服务时，使用热更新监听或独立管理的监听，并在切换使用方前确认两个端口都可用。
@@ -39,15 +39,19 @@
 
 Sentry 队列为 `[]` 时，持久化上下文仍可能存在。已观察到的版本中，`scope_v3.json` 最多保留 100 条近期面包屑，还可保存用户与指纹字段。审计只报告存在性与计数。若决定清理，先完全退出 Claude.app，再检查并一并清理 `~/Library/Application Support/Claude/sentry/` 下的 `scope_v3.json`、`dump-organizations.json` 和 `queue/`。重启后可再次审计，应用运行时可能重建这些文件。
 
+审计在本地解析队列和作用域文件，统计队列条目和面包屑数量，对 `dump-organizations.json` 只检查是否存在。报告不包含缓存原文。计数为 `0` 表示空，`null` 表示缺失或无法计数。缓存目录无法访问时，该项返回 `skip` 并标记 `cache_unavailable`。审计不改动文件和权限。
+
 注册后保持默认状态的 Claude Duet 小组件，即使未添加到桌面也可能被系统启用。不使用时，以当前用户运行 `pluginkit -e ignore -i com.anthropic.aibo.macOS.widget`。用 `pluginkit -e default -i com.anthropic.aibo.macOS.widget` 恢复默认选举状态。`pluginkit -e use -i com.anthropic.aibo.macOS.widget` 会显式启用小组件。通过 `pluginkit -m -i com.anthropic.aibo.macOS.widget` 核查状态，再用 `codesign --verify --strict "/Applications/Claude Duet.app"` 验证厂商签名完好。审计只查询小组件状态和扩展进程。
+
+确认获准或正在运行时，审计会告警。没有确认上述状态且查询结果不完整时，该项返回 `skip`。字段为 `null` 表示状态未知。审计不改变小组件的启用设置。
 
 <a id="three-web-privacy-controls"></a>
 
 ## 网页端三项隐私设置
 
-登录后打开 [Claude 隐私设置](https://claude.ai/#settings/data-privacy-controls)。在美区会话的实测中，即使模型改进已关闭，可选 Cookie 和位置元数据仍处于开启状态。默认值和界面名称可能随地区或账户而异，三项分别检查。
+登录后打开 [Claude 隐私设置](https://claude.ai/#settings/data-privacy-controls)，逐项核对以下三个选项。默认值和界面名称可能随账户或地区而异。本地审计无法确认这些设置。共享报告时请省略 Cookie 值和账户标识。
 
-1. 打开 **您的隐私选择（Your Privacy Choices）→ 管理（Manage）→ 拒绝所有（Reject All）**，确认显示 **仅限必要 Cookie（Essential Cookies Only）**。实测界面生成的 `anthropic-consent-preferences` 同意值为 `{"analytics":false,"marketing":false}`。
+1. 打开 **您的隐私选择（Your Privacy Choices）→ 管理（Manage）→ 拒绝所有（Reject All）**，在界面确认显示 **仅限必要 Cookie（Essential Cookies Only）**。
 2. 关闭 **位置元数据（Location metadata）**。关闭后，使用位置的功能不会再采用从连接 IP 推断的近似城市或地区。Anthropic 仍为安全与服务资格单独处理位置信息。[Anthropic 位置说明](https://privacy.claude.com/en/articles/11186740-does-claude-use-my-location)
 3. 关闭 **帮助改进 Claude（Help improve Claude）**，部分账户显示 **帮助改进我们的 AI 模型（Help improve our AI models）**。重新打开设置确认开关状态。[Anthropic 模型改进说明](https://privacy.claude.com/en/articles/12109829-how-do-i-change-my-model-improvement-privacy-settings)
 

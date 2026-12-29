@@ -668,6 +668,21 @@ class TestAuditClaudeIp(unittest.TestCase):
             # interpreter. Exit 42 from the shadow would fail before the fallback.
             self.assertIn(listener["details"]["method"], ("netstat", "tcp_connect_fallback"))
 
+    def test_minimal_path_with_synthetic_system_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            for name in ("bash", "sh", "python3"):
+                (fx.bin_dir / name).symlink_to(shutil.which(name))
+            for name in ("netstat", "scutil", "pluginkit", "ps", "awk", "uname"):
+                make_executable(fx.bin_dir / name, "#!/bin/sh\nexit 42\n")
+            make_executable(fx.ps_stub, "#!/bin/sh\necho unrelated\n")
+            make_executable(fx.pluginkit_stub, "#!/bin/sh\necho '- com.anthropic.aibo.macOS.widget(1)'\n")
+            res = fx.run_audit("--offline", "--json", extra_env={"PATH": str(fx.bin_dir)})
+            self.assertEqual((res.returncode, res.stderr), (0, ""))
+            checks = {c["id"]: c for c in json.loads(res.stdout)["checks"]}
+            self.assertEqual(checks["listener"]["details"]["method"], "netstat")
+            self.assertEqual(checks["claude_duet_widget"]["status"], "pass")
+
     def test_default_proxy_ports_warn_without_repeating_dedicated_port(self):
         for port, dedicated_is_default in ((17896, False), (7891, True)):
             with self.subTest(port=port), tempfile.TemporaryDirectory() as tmp:
@@ -883,6 +898,7 @@ class TestAuditClaudeIp(unittest.TestCase):
             "invalid_utf8": make_asar(b"\xff"),
             "invalid_json": make_asar(b'{"files":'),
             "non_json_constant": make_asar(b'{"files":{},"extra":NaN}'),
+            "duplicate-key": make_asar(b'{"files":{"fixture-private":null},"files":{}}'),
             "array_root": make_asar(b"[]"),
             "null_files": make_asar(b'{"files":null}'),
         }
@@ -914,6 +930,11 @@ class TestAuditClaudeIp(unittest.TestCase):
             ("invalid-file-size", b'{"files":{"a":{"size":-1,"offset":"0"}}}', "warn"),
             ("boolean-file-size", b'{"files":{"a":{"size":true,"offset":"0"}}}', "warn"),
             ("missing-file-offset", b'{"files":{"a":{"size":0}}}', "warn"),
+            ("null-offset", b'{"files":{"a":{"size":0,"offset":null}}}', "warn"),
+            ("negative-offset", b'{"files":{"a":{"size":0,"offset":"-1"}}}', "warn"),
+            ("invalid-module-offset", b'{"files":{"umber-finch.bin":{"size":0,"offset":false}}}', "warn"),
+            ("invalid-unpacked-size", b'{"files":{"umber-finch.bin":{"unpacked":true,"size":false}}}', "warn"),
+            ("module-is-folder", b'{"files":{"umber-finch.bin":{"files":{}}}}', "warn"),
             ("malformed-module-directory", b'{"files":{"resources":{"files":{"umber-finch.bin":{"files":[]}}}}}', "warn"),
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -1074,6 +1095,20 @@ class TestAuditClaudeIp(unittest.TestCase):
                     else:
                         asar.unlink()
 
+    def test_extracted_module_folder_is_inconclusive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx, asar = self.desktop_asar_fixture(tmp)
+            (asar.parent / "umber-finch.bin").mkdir()
+            _, check = self.desktop_check_json(fx)
+            self.assertEqual(check["status"], "warn")
+            self.assertFalse(check["details"]["umberFinchPresent"])
+            self.assertEqual(check["details"]["asarIssue"], "asar_unverified")
+            asar.write_bytes(make_asar(b'{"files":{"umber-finch.bin":{"size":0,"offset":"0"}}}'))
+            _, check = self.desktop_check_json(fx)
+            self.assertTrue(check["details"]["umberFinchPresent"])
+            self.assertIn("app.asar", check["details"]["umberFinchLocation"])
+            self.assertNotIn("asarIssue", check["details"])
+
     def test_sentry_cache_counts_only_and_stays_read_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             fx = AuditFixtureEnv(Path(tmp))
@@ -1122,6 +1157,119 @@ class TestAuditClaudeIp(unittest.TestCase):
             inspect("warn", None, None, True)
             org.unlink()
             inspect("pass", None, None, False)
+
+    def privacy_check(self, fx, name):
+        res = fx.run_audit("--offline", "--json")
+        self.assertEqual((res.returncode, res.stderr), (0, ""))
+        self.assertNotIn("fixture-private", res.stdout)
+        self.assertNotIn(str(fx.root), res.stdout)
+        report = json.loads(res.stdout)
+        self.assertEqual((report["schemaVersion"], report["overall"]), (1, "pass"))
+        return next(c for c in report["checks"] if c["id"] == name)
+
+    def test_sentry_scope_invalid_counts_and_linked_queue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            check = self.privacy_check(fx, "claude_sentry_cache")
+            self.assertEqual((check["status"], check["details"]["reason"]), ("skip", "cache_not_found"))
+            fx.sentry_dir.mkdir()
+            scope = fx.sentry_dir / "scope_v3.json"
+            for content in (b'[]', b'{"breadcrumbs":[NaN]}', b'{"breadcrumbs":[1],"breadcrumbs":[]}',
+                            b'{"breadcrumbs":"fixture-private"}', b'\xff', b'{"fixture-private":'):
+                with self.subTest(content=content):
+                    scope.write_bytes(content)
+                    check = self.privacy_check(fx, "claude_sentry_cache")
+                    self.assertEqual(check["status"], "warn")
+                    self.assertTrue(check["details"]["scopePresent"])
+                    self.assertIsNone(check["details"]["breadcrumbs"])
+                    self.assertEqual(scope.read_bytes(), content)
+            scope.write_bytes(b'{"breadcrumbs":[{"message":"fixture-private"}]}')
+            other = fx.root / "fixture-private"
+            other.mkdir()
+            (other / "queue-v2.json").write_text('[{"body":"fixture-private"}]')
+            (fx.sentry_dir / "queue").symlink_to(other)
+            check = self.privacy_check(fx, "claude_sentry_cache")
+            self.assertEqual(check["details"]["breadcrumbs"], 1)
+            self.assertEqual(check["details"]["queueState"], "unavailable")
+            self.assertIsNone(check["details"]["queueEntries"])
+
+    def test_sentry_linked_cache_and_oversized_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            other = fx.root / "fixture-private"
+            other.mkdir()
+            (other / "scope_v3.json").write_bytes(b'{"breadcrumbs":[{}]}')
+            fx.sentry_dir.symlink_to(other)
+            for suffix in ("", "/"):
+                with self.subTest(suffix=suffix):
+                    res = fx.run_audit("--offline", "--json", extra_env={"AUDIT_SENTRY_DIR": str(fx.sentry_dir) + suffix})
+                    self.assertEqual((res.returncode, res.stderr), (0, ""))
+                    check = next(c for c in json.loads(res.stdout)["checks"] if c["id"] == "claude_sentry_cache")
+                    self.assertEqual((check["status"], check["details"]), ("skip", {"reason": "cache_unavailable"}))
+            fx.sentry_dir.unlink()
+            fx.sentry_dir.mkdir()
+            scope = fx.sentry_dir / "scope_v3.json"
+            scope.symlink_to(other / scope.name)
+            self.assertIsNone(self.privacy_check(fx, "claude_sentry_cache")["details"]["breadcrumbs"])
+            scope.unlink()
+            limit = 4 * 1024 * 1024
+            scope.write_bytes(b'{"breadcrumbs":[]}'.ljust(limit))
+            self.assertEqual(self.privacy_check(fx, "claude_sentry_cache")["details"]["breadcrumbs"], 0)
+            with scope.open("ab") as stream:
+                stream.write(b" ")
+            self.assertIsNone(self.privacy_check(fx, "claude_sentry_cache")["details"]["breadcrumbs"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root can traverse directories with mode 000")
+    def test_sentry_cache_permission_denied_and_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            fx.sentry_dir.mkdir()
+            scope = fx.sentry_dir / "scope_v3.json"
+            scope.write_text('{"breadcrumbs":[]}')
+            for item in (scope, fx.sentry_dir):
+                mode = stat.S_IMODE(item.stat().st_mode)
+                try:
+                    item.chmod(0)
+                    with self.assertRaises(PermissionError):
+                        scope.read_bytes()
+                    check = self.privacy_check(fx, "claude_sentry_cache")
+                    if item == scope:
+                        self.assertEqual(check["status"], "warn")
+                        self.assertTrue(check["details"]["scopePresent"])
+                        self.assertIsNone(check["details"]["breadcrumbs"])
+                    else:
+                        self.assertEqual(check["status"], "skip")
+                        self.assertEqual(check["details"], {"reason": "cache_unavailable"})
+                finally:
+                    item.chmod(mode)
+                self.assertEqual(self.privacy_check(fx, "claude_sentry_cache")["details"]["breadcrumbs"], 0)
+
+    def test_duet_widget_unknown_is_not_inactive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            ident = "com.anthropic.aibo.macOS.widget"
+            for query, ps, status, enabled, running, registered in (
+                ("exit 1", "echo unrelated", "skip", None, False, None),
+                ("echo fixture-private", "echo unrelated", "skip", None, False, None),
+                (f"echo '? {ident}'", "echo unrelated", "skip", None, False, True),
+                (f"echo '= {ident}'", "echo unrelated", "skip", None, False, True),
+                (f"echo '- {ident}'", r"printf '\377'", "skip", False, None, True),
+                (f"echo '- {ident}'; echo fixture-private", "echo unrelated", "skip", None, False, True),
+                (f"echo '+ {ident}'; echo fixture-private", "echo unrelated", "warn", True, False, True),
+                (f"echo '- {ident}'", "exit 0", "skip", False, None, True),
+                (f"echo '- {ident}'", "exit 42", "skip", False, None, True),
+                ("exit 1", "echo /fixture-private/AiboDirectWidgetExtension", "warn", None, True, None),
+                (f"echo '+ {ident}'", "exit 42", "warn", True, None, True),
+                (f"echo '- {ident}'", "echo unrelated", "pass", False, False, True),
+            ):
+                with self.subTest(query=query, ps=ps):
+                    make_executable(fx.pluginkit_stub, f"#!/bin/sh\n{query}\n")
+                    make_executable(fx.ps_stub, f"#!/bin/sh\n{ps}\n")
+                    check = self.privacy_check(fx, "claude_duet_widget")
+                    self.assertEqual(check["status"], status)
+                    self.assertEqual(check["details"], {"enabled": enabled, "running": running, "registered": registered})
+                    if status == "skip":
+                        self.assertIn("could not be fully verified", check["summary"])
 
     def test_duet_widget_election_and_process_use_read_only_queries(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1521,7 +1669,8 @@ const general = 'PROXY 127.0.0.1:17890; SOCKS5 127.0.0.1:17890; DIRECT';
 for (const host of ['example.com', 'githubcopilot.com', 'grok.com', 'x.ai', '100.128.0.0']) {{
   assert.strictEqual(fn('https://' + host + '/', host), general);
 }}
-vm.runInContext(code.replaceAll('%mixed-port%', '17990'), ctx);
+assert.strictEqual(code.split('%mixed-port%').length, 2, 'Use one mixed-port placeholder');
+vm.runInContext(code.replace('%mixed-port%', '17990'), ctx);
 assert.strictEqual(ctx.FindProxyForURL('https://example.com/', 'example.com'), 'PROXY 127.0.0.1:17990; SOCKS5 127.0.0.1:17990; DIRECT');
 assert.strictEqual(ctx.FindProxyForURL('https://claude.ai/', 'claude.ai'), 'PROXY 127.0.0.1:17896');
 """

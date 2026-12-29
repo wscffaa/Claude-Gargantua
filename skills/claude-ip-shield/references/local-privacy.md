@@ -4,7 +4,7 @@ English | [中文](local-privacy.zh.md)
 
 ## Dual-Listener Migration
 
-Keep the general-purpose proxy on a high loopback port such as `127.0.0.1:17890`. Reserve `127.0.0.1:17896` for Claude and `127.0.0.1:10000` for the Clash Party PAC server. The read-only audit reports the common default TCP listener ports it finds, regardless of bind address, and identifies the dedicated port separately if it is set to a default. A warning is a prompt to review port hygiene. Socket metadata alone cannot identify the process or protocol on a port.
+Use the general mixed port configured in your client. The static PAC uses `127.0.0.1:17890` as an example. Check that value against your settings before using a static copy. In this template, Claude uses `127.0.0.1:17896` and the PAC server uses `127.0.0.1:10000`. The read-only audit reports the common default TCP listener ports it finds, regardless of bind address, and identifies the dedicated port separately if it is set to a default. A warning is a prompt to review port hygiene. Socket metadata alone cannot identify the process or protocol on a port.
 
 1. Back up the active proxy profile and record current client settings. Identify consumers of the old general port, including the system PAC, Git settings, shell and service environments, IDEs and long-lived processes.
 2. Add the new loopback listener in the same general routing profile while keeping the old listener active. Verify that both ports handle a benign request and that the Claude listener still passes the audit. A client that restarts its core on configuration changes may disconnect existing sessions. For uninterrupted service, use a live listener update or a separately managed listener and verify both sockets before switching consumers.
@@ -33,13 +33,17 @@ The `claude_desktop_bundle` check looks for `umber-finch.bin` in extracted resou
 
 A Sentry queue of `[]` can coexist with persistent context. `scope_v3.json` can hold up to 100 recent breadcrumbs in observed builds, along with user and fingerprint fields. The audit reports presence and counts only. If you choose to clear the cache, fully quit Claude.app first, then review and remove `scope_v3.json`, `dump-organizations.json` and `queue/` together from `~/Library/Application Support/Claude/sentry/`. Relaunch when ready and audit again. The application can recreate these files.
 
+The audit parses the queue and scope locally to count entries and breadcrumbs. It checks only the presence of `dump-organizations.json`. It reports no cached values. A count of `0` means empty. A `null` count means missing or unavailable. If the cache folder is inaccessible, the check returns `skip` with `cache_unavailable`. The audit leaves files and permissions unchanged.
+
 A registered Claude Duet widget can be eligible to run under the default election even if you have never placed it. If you do not use it, run `pluginkit -e ignore -i com.anthropic.aibo.macOS.widget` as your user. Restore the default election with `pluginkit -e default -i com.anthropic.aibo.macOS.widget`. Use `pluginkit -e use -i com.anthropic.aibo.macOS.widget` to explicitly enable the widget. Verify the election with `pluginkit -m -i com.anthropic.aibo.macOS.widget` and the intact vendor signature with `codesign --verify --strict "/Applications/Claude Duet.app"`. The audit only queries the election and the extension process.
+
+A confirmed active or permitted result produces a warning. Without a positive observation, an inconclusive query produces `skip`. A `null` field means unknown. The audit does not change the widget election.
 
 ## Three Web Privacy Controls
 
-Open [Claude privacy settings](https://claude.ai/#settings/data-privacy-controls) while signed in. In a US-region session, optional cookies and location metadata were observed enabled even with model improvement off. Defaults and labels can vary by region and account. Check all three controls separately.
+Review the three choices separately in [Claude privacy settings](https://claude.ai/#settings/data-privacy-controls). Labels and defaults can vary by account and region. The local audit cannot confirm these settings. Keep cookie values and account identifiers out of shared reports.
 
-1. Open **Your Privacy Choices → Manage → Reject All**. Confirm **Essential Cookies Only**. In the observed interface the resulting `anthropic-consent-preferences` consent values were `{"analytics":false,"marketing":false}`.
+1. Open **Your Privacy Choices → Manage → Reject All**. Confirm **Essential Cookies Only** in the interface.
 2. Turn off **Location metadata**. This stops optional use of approximate city or region inferred from the connection IP for features that use location. Anthropic retains separate location processing for security and service eligibility. [Anthropic location guidance](https://privacy.claude.com/en/articles/11186740-does-claude-use-my-location)
 3. Turn off **Help improve Claude** (shown as **Help improve our AI models** on some accounts). Reopen settings to confirm. [Anthropic model improvement guidance](https://privacy.claude.com/en/articles/12109829-how-do-i-change-my-model-improvement-privacy-settings)
 

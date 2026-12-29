@@ -280,6 +280,7 @@ import subprocess
 import sys
 import unicodedata
 import urllib.parse
+from contextlib import contextmanager
 from functools import lru_cache
 from xml.parsers.expat import ExpatError
 
@@ -745,9 +746,9 @@ def load_plist_only(path):
     return plistlib.loads(raw)
 
 
-def read_privacy_file(path):
+def read_privacy_file(path, *, dir_fd=None):
     """Open only bounded regular files. Optional checks never print I/O errors or payloads."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     with os.fdopen(fd, "rb") as fh:
         if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
             raise ValueError("not a regular file")
@@ -757,25 +758,35 @@ def read_privacy_file(path):
         return data
 
 
+def load_privacy_json(raw):
+    # Last-key-wins decoding can silently discard a module or a breadcrumb list.
+    def unique_object(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        return obj
+
+    def reject_constant(_value):
+        raise ValueError("invalid JSON constant")
+
+    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+
+
 def is_asar_file_or_link(entry):
     link = entry.get("link")
     size = entry.get("size")
+    offset = entry.get("offset")
+    if "size" in entry and (type(size) is not int or size < 0):
+        return False
     return ((isinstance(link, str) and bool(link))
             or entry.get("unpacked") is True
-            or (type(size) is int and size >= 0 and "offset" in entry))
+            or (size is not None and isinstance(offset, str)
+                and re.fullmatch(r"[0-9]+", offset) is not None))
 
 
 def is_umber_finch_entry(entries):
     entry = entries.get("umber-finch.bin") if isinstance(entries, dict) else None
-    if not isinstance(entry, dict):
-        return False
-    if "files" in entry:
-        return isinstance(entry["files"], dict)
-    return is_asar_file_or_link(entry)
-
-
-def reject_asar_constant(_value):
-    raise ValueError("non-JSON constant in ASAR TOC")
+    return isinstance(entry, dict) and "files" not in entry and is_asar_file_or_link(entry)
 
 
 def find_asar_umber_finch(path):
@@ -804,7 +815,7 @@ def find_asar_umber_finch(path):
                 raise ValueError("truncated ASAR TOC")
             remaining = remaining[read:]
 
-    tree = json.loads(toc.decode("utf-8"), parse_constant=reject_asar_constant)
+    tree = load_privacy_json(toc.decode("utf-8"))
     files = tree.get("files") if isinstance(tree, dict) else None
     if not isinstance(files, dict):
         raise ValueError("invalid ASAR root")
@@ -818,6 +829,8 @@ def find_asar_umber_finch(path):
         entries = pending.pop()
         if is_umber_finch_entry(entries):
             return "Contents/Resources/app.asar (umber-finch.bin outside resources/)"
+        if "umber-finch.bin" in entries:
+            malformed = True
         for entry in entries.values():
             if not isinstance(entry, dict):
                 malformed = True
@@ -886,9 +899,12 @@ def check_desktop_bundle():
     disk_unverified = False
     for path in disk_locations:
         try:
-            if bundle_entry_exists(os.path.join(bundle, path)):
+            if stat.S_ISREG(os.lstat(os.path.join(bundle, path)).st_mode):
                 module_location = path
                 break
+            disk_unverified = True
+        except FileNotFoundError:
+            continue
         except NotADirectoryError:
             # An extracted path cannot contain the module in this case.
             # The direct ASAR probe below checks for a broken Resources path.
@@ -939,18 +955,33 @@ def check_desktop_bundle():
         add_check("claude_desktop_bundle", "pass", f"Claude.app {version} has no umber-finch.bin", details)
 
 
-def read_sentry_count(path, breadcrumbs=False):
+@contextmanager
+def sentry_folder(path, *, dir_fd=None):
+    # Pin each folder before opening a child. O_NOFOLLOW on the file alone
+    # would still allow a linked queue folder to redirect the read.
+    # A trailing slash would resolve the link before the final component check.
+    path = path.rstrip(os.sep) or os.sep
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
     try:
-        raw = read_privacy_file(path).decode("utf-8-sig")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def read_sentry_count(folder, name, breadcrumbs=False):
+    try:
+        raw = read_privacy_file(name, dir_fd=folder).decode("utf-8-sig")
         if not breadcrumbs and not raw.strip():
             return "empty", 0
-        data = json.loads(raw)
+        data = load_privacy_json(raw)
     except FileNotFoundError:
         return "missing", None
     except (OSError, ValueError, RecursionError):
         return "unavailable", None
 
-    if breadcrumbs and isinstance(data, dict):
+    if breadcrumbs:
+        if not isinstance(data, dict):
+            return "unavailable", None
         # Sentry storage can put breadcrumbs at the root or under scope.
         scope = data.get("scope")
         data = data.get("breadcrumbs", scope.get("breadcrumbs") if isinstance(scope, dict) else None)
@@ -964,14 +995,30 @@ def check_sentry_cache():
         add_check("claude_sentry_cache", "skip", "Claude Desktop Sentry check is macOS-only",
                   {"reason": "unsupported_platform"})
         return
-    if not os.path.exists(SENTRY_DIR):
+    try:
+        with sentry_folder(SENTRY_DIR) as cache:
+            try:
+                os.stat("dump-organizations.json", dir_fd=cache, follow_symlinks=False)
+                org_present = True
+            except FileNotFoundError:
+                org_present = False
+            scope_state, breadcrumbs = read_sentry_count(cache, "scope_v3.json", breadcrumbs=True)
+            try:
+                with sentry_folder("queue", dir_fd=cache) as queue:
+                    queue_state, queue_entries = read_sentry_count(queue, "queue-v2.json")
+            except FileNotFoundError:
+                queue_state, queue_entries = "missing", None
+            except OSError:
+                queue_state, queue_entries = "unavailable", None
+    except FileNotFoundError:
         add_check("claude_sentry_cache", "skip", "Claude Desktop Sentry directory was not found",
                   {"reason": "cache_not_found"})
         return
+    except OSError:
+        add_check("claude_sentry_cache", "skip", "Claude Desktop Sentry cache could not be inspected",
+                  {"reason": "cache_unavailable"})
+        return
 
-    queue_state, queue_entries = read_sentry_count(os.path.join(SENTRY_DIR, "queue", "queue-v2.json"))
-    scope_state, breadcrumbs = read_sentry_count(os.path.join(SENTRY_DIR, "scope_v3.json"), breadcrumbs=True)
-    org_present = os.path.lexists(os.path.join(SENTRY_DIR, "dump-organizations.json"))
     details = {
         "queueState": queue_state, "queueEntries": queue_entries,
         "scopePresent": scope_state != "missing", "breadcrumbs": breadcrumbs, "organizationsPresent": org_present,
@@ -986,8 +1033,7 @@ def check_sentry_cache():
             observations.append("organization cache present")
         add_check(
             "claude_sentry_cache", "warn",
-            "Sentry cache metadata (" + ", ".join(observations) + "). Fully quit Claude.app "
-            "before reviewing and clearing scope_v3.json, dump-organizations.json and queue/ together.",
+            "Sentry cache metadata (" + ", ".join(observations) + ").",
             details,
         )
     else:
@@ -1016,14 +1062,23 @@ def check_duet_widget():
     plugins = optional_command_output(PLUGINKIT_CMD, "-m", "-i", WIDGET_ID)
     processes = optional_command_output(PS_CMD, "-axo", "comm=")
     elections = set()
+    unknown = plugins is None
     for line in (plugins or "").splitlines():
         match = re.fullmatch(r"\s*([+!=?\-]?)\s*" + re.escape(WIDGET_ID) + r"(?:\([^)]*\))?\s*", line)
         if match:
             elections.add(match[1].strip())
-    enabled = bool(elections & {"", "+", "!"}) if plugins is not None else None
-    running = (any(os.path.basename(line.strip()) == WIDGET_EXECUTABLE for line in processes.splitlines())
-               if processes is not None else None)
-    details = {"enabled": enabled, "running": running, "registered": bool(elections) if plugins is not None else None}
+        elif line.strip():
+            unknown = True
+    registered = True if elections else (None if unknown else False)
+    enabled = bool(elections & {"", "+", "!"})
+    if not enabled and (unknown or elections & {"?", "="}):
+        enabled = None
+    running = None
+    if processes and processes.strip():
+        running = any(os.path.basename(line.strip()) == WIDGET_EXECUTABLE for line in processes.splitlines())
+        if not running and "\ufffd" in processes:
+            running = None
+    details = {"enabled": enabled, "running": running, "registered": registered}
     if enabled or running:
         add_check(
             "claude_duet_widget", "warn",
@@ -1033,10 +1088,10 @@ def check_duet_widget():
             "(check with codesign --verify --strict).",
             details,
         )
+    elif enabled is None or running is None:
+        add_check("claude_duet_widget", "skip", "Claude Duet widget state could not be fully verified", details)
     elif not claude_duet_installed and not elections:
         add_check("claude_duet_widget", "skip", "Claude Duet widget was not found", details)
-    elif enabled is None or running is None or "?" in elections:
-        add_check("claude_duet_widget", "skip", "Claude Duet widget state could not be fully verified", details)
     else:
         add_check("claude_duet_widget", "pass", "Claude Duet widget is inactive", details)
 
