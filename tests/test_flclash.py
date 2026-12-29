@@ -6,6 +6,7 @@ settings, and firewall are never touched. Tests that start services or bind
 fixed port 17896 require FLCLASH_LIVE_PORT_TESTS=1 (set only on GitHub-hosted CI).
 """
 import http.client
+import http.client
 import http.server
 import importlib.util
 import json
@@ -889,6 +890,7 @@ case "$1" in
     d="$HOME/.config/claude-egress"
     case "$label" in
       *core) "$MIHOMO" -d "$d" -f "$d/egress.yaml" </dev/null >/dev/null 2>&1 & ;;
+      *pac) /usr/bin/python3 "$d/pac_server.py" </dev/null >/dev/null 2>&1 & ;;
       *) sleep 60 </dev/null >/dev/null 2>&1 & ;;
     esac
     echo $! > "$pidfile"
@@ -904,6 +906,7 @@ esac
         (self.home / "bin").mkdir()
         self.stub("launchctl", self.STUB)
         self.stub("nc", "#!/bin/sh\nexit ${NC_EXIT:-1}\n")
+        self.set_system_pac("")
         self.stub("ipconfig", "#!/bin/sh\n[ \"$2\" = en0 ]\n")
         self.env = {
             "HOME": str(self.home),
@@ -919,6 +922,8 @@ esac
         if self.settings.parent.exists():
             self.settings.parent.chmod(0o700)
         (self.home / "bin/lsof").unlink(missing_ok=True)
+        self.set_system_pac("")
+        self.run_setup("pac-remove")
         self.run_setup("uninstall")
         pids = self.home / "spawned.pids"
         for pid in pids.read_text().split() if pids.exists() else []:
@@ -934,6 +939,9 @@ esac
         path = self.home / "bin" / name
         path.write_text(text)
         path.chmod(0o755)
+
+    def set_system_pac(self, url):
+        self.stub("scutil", f"#!/bin/sh\necho '  ProxyAutoConfigURLString : {url}'\n")
 
     def stub_listener(self, pid):
         """Make lsof report one listener on 127.0.0.1:17896."""
@@ -1118,6 +1126,30 @@ esac
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertFalse(plist.exists())
 
+    def test_pac_service_install_and_remove(self):
+        refused = self.run_setup("pac-install")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("core is not running", refused.stderr)
+
+        self.fill_in_nodes()
+        self.assertEqual(self.run_setup("install").returncode, 0)
+        for _ in range(2):
+            done = self.run_setup("pac-install")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        pac = (self.config.parent / "claude.pac").read_text()
+        self.assertIn('var MIXED_PORT = "7890"', pac)
+        self.assertIn("127.0.0.1:17896", pac)
+
+        # Removing the PAC file while macOS uses it would send Claude Desktop out directly.
+        self.assertIn("pac-remove", self.run_setup("uninstall").stderr)
+        self.set_system_pac("http://127.0.0.1:10000/pac")
+        self.assertIn("still uses", self.run_setup("pac-remove").stderr)
+        self.assertTrue((self.config.parent / "claude.pac").exists())
+        self.set_system_pac("")
+        self.assertEqual(self.run_setup("pac-remove").returncode, 0)
+        self.assertFalse((self.agents / "local.claude-egress.pac.plist").exists())
+        self.assertEqual(self.run_setup("uninstall").returncode, 0)
+
     def test_install_switch_and_uninstall(self):
         self.fill_in_nodes()
         self.write_settings()
@@ -1152,6 +1184,31 @@ esac
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertIn("Current route: 🔒 Anthropic", again.stdout)
         self.assertEqual(route("--select", "REJECT").stdout.strip(), "REJECT")
+
+
+class PacServer(unittest.TestCase):
+    def test_serves_only_the_pac_file_to_its_own_address(self):
+        spec = importlib.util.spec_from_file_location("pac_server", HERE / "pac_server.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        server = module.make_server(b"PAC", ("127.0.0.1", 0))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_address[1]
+
+        def get(path, host):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", path, headers={"Host": host})
+            reply = conn.getresponse()
+            body = reply.read()
+            conn.close()
+            return reply.status, reply.getheader("Content-Type"), body
+
+        own = f"127.0.0.1:{port}"
+        self.assertEqual(get("/pac", own), (200, "application/x-ns-proxy-autoconfig", b"PAC"))
+        self.assertEqual(get("/claude.pac", own)[0], 404)
+        self.assertEqual(get("/pac", "rebound.example")[0], 404)
 
 
 class Firewall(unittest.TestCase):

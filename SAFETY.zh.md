@@ -13,8 +13,9 @@
 | Clash Party 本地覆写（`clash-party-override.js` / `.yaml`） | 注入专用回环监听 `127.0.0.1:17896`、`REJECT` 兜底代理组与顶部 Claude/Aibo 路由规则 | 作为独立本地覆写保存，不篡改原有订阅配置 |
 | Clash Party 系统 PAC（`clash-party.pac`） | 在 `http://127.0.0.1:10000/pac` 将 26 个 Anthropic/OAuth/FCM/合规端点严格指向 `PROXY 127.0.0.1:17896` | 独立 PAC 模板，可在 Clash Party 系统代理中一键关闭 |
 | `~/.claude/settings.json` | 仅合并白名单内 6 个 `env` 代理键（`HTTP_PROXY`、`HTTPS_PROXY`、`http_proxy`、`https_proxy`、`NO_PROXY`、`no_proxy`） | Clash Party：编辑前人工备份。FlClash `setup.sh`：先把已有文件备份为 `~/.claude/settings.json.claude-egress-*.bak`，再一次性原子替换；安装期间文件若被改动，则停止且不写入 |
-| LuLu v4.6.0+ 偏好与规则（Clash Party） | 配置 `passiveMode=true`、`passiveModeAction=0`、`passiveModeRules=0`、`allowLocalHost=false`、`useAllowList=false` 及 Anthropic `Q6L2SF6YDW` 签名规则 | 全部通过 LuLu 图形界面配置，并使用 LuLu 原生 Export Rules 备份 |
+| LuLu v4.6.0+ 偏好与规则（Clash Party，或走 PAC 的 FlClash） | 配置 `passiveMode=true`、`passiveModeAction=0`、`passiveModeRules=0`、`allowLocalHost=false`、`useAllowList=false` 及 Anthropic `Q6L2SF6YDW` 签名规则 | 全部通过 LuLu 图形界面配置，并使用 LuLu 原生 Export Rules 备份 |
 | FlClash 用户态文件（`flclash/setup.sh`） | 写入 `~/.config/claude-egress/`、`~/Library/LaunchAgents/local.claude-egress.core.plist`、`~/Library/LaunchAgents/local.claude-egress.menu.plist`、`~/Applications/Claude Route.app` 与 `~/Applications/Claude Browser.app` | 拒绝符号链接、硬链接、非本安装器所有的 plist 及非套接字 `control.sock`；校验单监听 `REJECT` 优先配置；替换前先做快照，恢复失败时保留快照。全程不用 `sudo` |
+| FlClash PAC 服务（`flclash/setup.sh pac-install`，可选） | 写入 `~/Library/LaunchAgents/local.claude-egress.pac.plist`，以及 `~/.config/claude-egress/` 下的 `claude.pac`、`pac_server.py`、`pac.log` | 只监听 `127.0.0.1:10000`。macOS 自动代理设置由用户自己修改；该设置仍在使用时，`pac-remove` 会拒绝执行 |
 | FlClash `pf` 防火墙（`flclash/killswitch.sh`） | 安装 `/Library/LaunchDaemons/local.claude-egress.killswitch.plist` 与 `/Library/Application Support/claude-egress/pf.rules`，并可能启用 `pf` | 须由用户本人加 `sudo` 执行；只有这些规则已生效且未被改动时，`status` 才算通过。`remove` 会删掉 daemon 与规则文件，但可能保留 `pf` 启用状态 |
 
 ## 绝不读取、打印、记录或修改的内容

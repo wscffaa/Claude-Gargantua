@@ -1,7 +1,7 @@
 ---
 name: claude-ip-shield
 description: >-
-  Configure and audit macOS fail-closed egress on 127.0.0.1:17896 for Claude Desktop, Claude Duet (Aibo), and Claude Code. Supports Clash Party with LuLu and FlClash with pf. Includes read-only privacy checks and an iPhone Shadowrocket template.
+  Configure and audit macOS fail-closed egress on 127.0.0.1:17896 for Claude Desktop, Claude Duet (Aibo), and Claude Code. Supports Clash Party with LuLu, and FlClash with pf or LuLu. Includes read-only privacy checks and an iPhone Shadowrocket template.
 ---
 
 # Claude-Gargantua (macOS Primary · No-VM)
@@ -14,13 +14,13 @@ The user makes one choice, the proxy client, and it also decides the firewall. E
 
 | Layer | With Clash Party | With FlClash |
 |---|---|---|
-| 1. Proxy client on `127.0.0.1:17896` (`udp: false`, no `DIRECT`, UDP of matched Claude traffic rejected) | Override plus local PAC at `http://127.0.0.1:10000/pac`; `fallback` group ending in `REJECT` | Dedicated `mihomo` core starts blocked. Enable dedicated failover from the menu. Use `flclash/flclash-relay.js` in rule mode with TUN on |
+| 1. Proxy client on `127.0.0.1:17896` (`udp: false`, no `DIRECT`, UDP of matched Claude traffic rejected) | Override plus local PAC at `http://127.0.0.1:10000/pac`; `fallback` group ending in `REJECT` | Dedicated `mihomo` core starts blocked. Pick a route or enable dedicated failover from the menu. Desktop uses TUN (`flclash/flclash-relay.js` in rule mode) or a local PAC file (`flclash/setup.sh pac-install`) |
 | 2. CLI settings | The 6 proxy keys from `templates/claude-settings.env.json` in `~/.claude/settings.json` | Same keys, written by `flclash/setup.sh install` |
-| 3. Firewall | LuLu v4.6.0+ passive mode, per Claude app | `pf` rules from `flclash/killswitch.sh`, for Anthropic's published address ranges only |
+| 3. Firewall | LuLu v4.6.0+ passive mode, per Claude app | `pf` rules from `flclash/killswitch.sh`, for Anthropic's published address ranges only. With PAC: the LuLu rules, and `pf` is optional |
 | 4. Read-only audit | `scripts/audit_claude_ip.sh --client clash-party` | `scripts/audit_claude_ip.sh --client flclash` |
 | Guide | [references/architecture-and-layers.md](references/architecture-and-layers.md) | [references/flclash.md](references/flclash.md) |
 
-**Do not use Clash Party's strict LuLu Desktop rules with FlClash.** They allow only ports `17896` and `10000` on `127.0.0.1` and would block Desktop traffic that goes through TUN.
+**With FlClash, match the LuLu rules to the Desktop path.** The strict Desktop rules allow only ports `17896` and `10000` on `127.0.0.1`. PAC needs them to stay fail-closed; with TUN they would block Desktop.
 
 The FlClash part has not been tested on real hardware by the maintainer. Tell the user before they choose it.
 
@@ -37,7 +37,7 @@ The FlClash part has not been tested on real hardware by the maintainer. Tell th
 2. **Choose the client.** Use the one the audit detects. Ask the user only if both apps are installed without `local.claude-egress.core.plist`, or if neither is installed. If the user has no preference, suggest Clash Party. If the audit reports `local.claude-egress.core.plist` without `FlClash.app`, resolve that first. From here on, pass `--client` explicitly.
 3. **Set up layers 1 to 3** by following the guide for that client:
    - **Clash Party:** install missing tools after confirmation, apply `templates/clash-party-override.js` (or `.yaml`) and `templates/clash-party.pac`, merge the 6 proxy keys, then configure LuLu from `templates/lulu-rules.template.json`.
-   - **FlClash:** run `bash flclash/setup.sh check`, then `install`. The first `install` creates the node file and exits with code 4; run it again once the user has filled in the nodes. Then guide the user through picking a route, attaching the relay script to every profile, and running `sudo sh flclash/killswitch.sh install`.
+   - **FlClash:** run `bash flclash/setup.sh check`, then `install`. The first `install` creates the node file and exits with code 4; run it again once the user has filled in the nodes. Then guide the user through picking a route and setting up one Desktop path: TUN (attach the relay script to every profile, then run `sudo sh flclash/killswitch.sh install`) or PAC (`bash flclash/setup.sh pac-install`, then LuLu from `templates/lulu-rules.template.json`).
 4. **Verify.** Run the audit without `--offline`, then open `https://ip.net.coffee/claude/` in a browser that uses `127.0.0.1:17896` (`Claude Browser.app` with FlClash). Make the nodes unavailable, or click **Block** with FlClash, and confirm that requests through the port fail. Never send a direct request to Claude. With FlClash, also run `sudo sh flclash/killswitch.sh status` and confirm rule mode, TUN, and the relay script.
 5. **Roll back** when asked, one layer at a time: [references/rollback-and-troubleshooting.md](references/rollback-and-troubleshooting.md) for Clash Party, or [references/flclash.md](references/flclash.md#roll-back) for FlClash.
 

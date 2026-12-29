@@ -45,19 +45,19 @@
 | **iPhone (iOS)** | **Companion (Rule-Level)** | Shadowrocket template (`shadowrocket-iphone.conf`) + guide (`iphone-shadowrocket.md`) | Claude iOS, Claude Duet iOS | Rule-level fail-closed (`ipv6=false`, `block-quic=all-proxy`, `fallback->REJECT`); no LuLu-equivalent per-app kill switch on iOS |
 | **Windows CLI** | **Community Opt-In** | `examples/windows-cli/` (contributed by [@GHOSTAWOPS](https://github.com/GHOSTAWOPS), sing-box AnyTLS `127.0.0.1:17896` + WFP filter) | Native `claude.exe` only | Source-only; excludes browsers, MCP, and WSL; verified by contributor on Windows |
 
-Quick links: [Clash Party + LuLu guide](skills/claude-ip-shield/references/architecture-and-layers.md) · [FlClash + pf guide](skills/claude-ip-shield/references/flclash.md) · [iPhone Shadowrocket guide](skills/claude-ip-shield/references/iphone-shadowrocket.md) · [Windows CLI example](examples/windows-cli/README.md).
+Quick links: [Clash Party + LuLu guide](skills/claude-ip-shield/references/architecture-and-layers.md) · [FlClash guide](skills/claude-ip-shield/references/flclash.md) · [iPhone Shadowrocket guide](skills/claude-ip-shield/references/iphone-shadowrocket.md) · [Windows CLI example](examples/windows-cli/README.md).
 
 Starting with [v1.3.0](CHANGELOG.md), each release on [GitHub Releases](https://github.com/wscffaa/Claude-Gargantua/releases) ships the macOS skill archive, sanitized `shadowrocket-iphone.conf`, Windows CLI example ZIP, and `SHA256SUMS.txt`.
 
 ## How It Works
 
-Every macOS setup has the same four layers. You make one choice, the proxy client, and it also decides the firewall.
+Every macOS setup has the same four layers. You choose the proxy client. With FlClash you also choose how Claude Desktop reaches it, and that decides the firewall.
 
 | Layer | What it does | With Clash Party | With FlClash |
 |---|---|---|---|
-| 1. Proxy client | Serves `127.0.0.1:17896`, the only way out for Claude. It never falls back to `DIRECT` and rejects Claude's UDP | Listener and rules added by an override | Separate `mihomo` core, plus a relay script in FlClash |
+| 1. Proxy client | Serves `127.0.0.1:17896`, the only way out for Claude. It never falls back to `DIRECT` and rejects Claude's UDP | Listener and rules added by an override | Separate, unmodified `mihomo` core, plus either a relay script in FlClash (TUN) or a local PAC file |
 | 2. CLI settings | Pins Claude Code to that port with 6 proxy keys in `~/.claude/settings.json` | Same | Same |
-| 3. Firewall | Blocks direct connections that miss the proxy | LuLu, per app | `pf`, per address range |
+| 3. Firewall | Blocks direct connections that miss the proxy | LuLu, per app | With TUN: `pf`, per address range. With PAC: LuLu, per app, and `pf` is optional |
 | 4. Audit | Checks the setup without changing anything or using `sudo` | `audit_claude_ip.sh --client clash-party` | `audit_claude_ip.sh --client flclash` |
 
 ### Clash Party or FlClash?
@@ -66,15 +66,34 @@ Keep the client you already use. If you use neither, take Clash Party: the maint
 
 | | Clash Party | FlClash |
 |---|---|---|
-| How Claude Desktop reaches the port | Local PAC file | TUN, only in rule mode with the relay script attached to the active profile |
-| Choosing a node | Dedicated primary and backup with [probe failure behavior](skills/claude-ip-shield/references/local-privacy.md#dedicated-route-admission) | Starts at `REJECT`. Enable dedicated failover from the menu bar. |
-| What the firewall blocks | Everything the listed Claude apps send outside the proxy | Direct traffic to Anthropic's published address ranges only |
-| `sudo` | Not needed; you approve the LuLu extension in System Settings | Needed for the `pf` rules |
+| How Claude Desktop reaches the port | Local PAC file | Either TUN, only in rule mode with the relay script attached to the active profile, or a local PAC file |
+| Choosing a node | Dedicated primary and backup with [probe failure behavior](skills/claude-ip-shield/references/local-privacy.md#dedicated-route-admission) | Starts at `REJECT`. From the menu bar, enable dedicated failover, or list your nodes separately and [pick each one by hand](skills/claude-ip-shield/references/flclash.md#choose-routes-by-hand) |
+| What the firewall blocks | Everything the listed Claude apps send outside the proxy | With TUN: direct traffic to Anthropic's published address ranges only. With PAC: the same LuLu rules as Clash Party |
+| `sudo` | Not needed; you approve the LuLu extension in System Settings | Needed for the `pf` rules, which are optional with PAC and LuLu |
 | Separate browser | Not included | Optional Chrome profile fixed to the port |
-| Tested | On the maintainer's Macs | **Not tested on real hardware by the maintainer.** Contributed by [@lucasmen9527](https://github.com/lucasmen9527); public CI tests it with simulated nodes and system services |
-| Guide | [Clash Party + LuLu](skills/claude-ip-shield/references/architecture-and-layers.md) | [FlClash + pf](skills/claude-ip-shield/references/flclash.md) |
+| Tested | On the maintainer's Macs | **Not tested on real hardware by the maintainer.** Contributed by [@lucasmen9527](https://github.com/lucasmen9527), who uses a customized version of the PAC and LuLu setup daily; public CI tests it with simulated nodes and system services |
+| Guide | [Clash Party + LuLu](skills/claude-ip-shield/references/architecture-and-layers.md) | [FlClash](skills/claude-ip-shield/references/flclash.md) |
 
-> Do not combine FlClash with the strict LuLu rules for Claude Desktop from the Clash Party setup. They would block Desktop, which reaches the network through TUN under FlClash.
+> With FlClash, match the LuLu rules to the path. The strict rules for Claude Desktop are required with PAC, and they block Desktop with TUN.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/claude-route-route-dark.png" />
+    <img alt="Claude Route menu with a route selected" src=".github/assets/claude-route-route-light.png" width="320" />
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/claude-route-blocked-dark.png" />
+    <img alt="Claude Route menu while Claude is blocked" src=".github/assets/claude-route-blocked-light.png" width="320" />
+  </picture>
+</p>
+
+`Claude Route.app` selects, measures, and blocks routes for the dedicated core. These images use sample data.
+
+<p align="center">
+  <img alt="Exit check opened through port 17896, with identifying details masked" src=".github/assets/flclash-exit-check.png" width="700" />
+</p>
+
+An exit check opened through port `17896` with the separate browser's proxy, DNS, and WebRTC settings on the contributor's Mac (2026-12-29). IP addresses, city, provider, and ASN are masked, and the device section is cropped out. The score comes from a third-party site and depends on your node. This project does not improve it.
 
 Some rules match verification, support, and telemetry domains that other apps use too, such as `challenges.cloudflare.com`, `statsig.com`, and `intercom.io`. UDP to those domains is rejected for every app. With FlClash, TCP to them also goes through the Claude route, so it fails while that route is blocked. The guides list all domains.
 
@@ -240,7 +259,7 @@ Pass `--json` for compact machine-readable output (`schemaVersion: 1`, includes 
 | Claude Desktop | Both | `brew install --cask claude` | [claude.com/download](https://claude.com/download) |
 | Claude Code CLI | Both | `brew install --cask claude-code` | [claude.com/product/claude-code](https://claude.com/product/claude-code) |
 | Clash Party | Clash Party | `brew install --cask clash-party` | [mihomo-party-org/clash-party](https://github.com/mihomo-party-org/clash-party/releases) |
-| LuLu Firewall (v4.6.0+) | Clash Party | `brew install --cask lulu` | [objective-see.org/products/lulu.html](https://objective-see.org/products/lulu.html) |
+| LuLu Firewall (v4.6.0+) | Clash Party, or FlClash with PAC | `brew install --cask lulu` | [objective-see.org/products/lulu.html](https://objective-see.org/products/lulu.html) |
 | FlClash | FlClash | Download release | [chen08209/FlClash](https://github.com/chen08209/FlClash/releases) |
 | `mihomo` + Xcode CLT (`swiftc`) | FlClash | `brew install mihomo` / `xcode-select --install` | [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) |
 
@@ -267,8 +286,8 @@ Only one program can own `127.0.0.1:17896`, and the old protection must stay up 
 1. Quit Claude Desktop, Duet, and every Claude Code session.
 2. Prepare the new client's configuration.
 3. Stop the old client's part, then run `bash skills/claude-ip-shield/flclash/setup.sh check` to confirm that the port is free.
-   - **Leaving Clash Party:** turn off its `17896` listener and PAC, and disable the strict LuLu rules for Claude Desktop.
-   - **Leaving FlClash:** run `bash skills/claude-ip-shield/flclash/setup.sh uninstall`, detach the relay script, and remove the `pf` rules if you no longer want them.
+   - **Leaving Clash Party:** turn off its `17896` listener and PAC, and, if you will use TUN, disable the strict LuLu rules for Claude Desktop.
+   - **Leaving FlClash:** run `bash skills/claude-ip-shield/flclash/setup.sh uninstall`, detach the relay script or remove the PAC service first, and remove the `pf` rules if you no longer want them.
 4. Set up the new client and run the audit with `--client`.
 5. Reopen the Claude apps once the audit reports no failures and the manual checks pass. If a step fails, keep them closed.
 

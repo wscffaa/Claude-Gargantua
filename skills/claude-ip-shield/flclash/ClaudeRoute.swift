@@ -13,6 +13,8 @@ enum Failure: String, Error {
     case probe = "Claude did not answer on this route"
 }
 
+enum Delay: Equatable { case measuring, ms(Int), timeout, failed }
+
 struct Controller {
     let socket: String
     private let group = "/proxies/claude-egress"
@@ -54,27 +56,35 @@ struct Controller {
     }
 
     // Measures one outbound without selecting it and without contacting Claude.
-    func delay(_ route: String) -> Int? {
-        struct Result: Decodable { let delay: Int? }
+    func delay(_ route: String) -> Delay {
+        struct Result: Decodable { let delay: Int?; let message: String? }
         let name = route.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         let query = "timeout=5000&expected=204&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"
-        guard let data = try? api("/proxies/\(name)/delay?\(query)", timeout: 7) else { return nil }
-        return (try? JSONDecoder().decode(Result.self, from: data))?.delay
+        // No --fail here: the core answers a timeout with HTTP 504 and a message.
+        guard let data = try? api("/proxies/\(name)/delay?\(query)", timeout: 7),
+              let result = try? JSONDecoder().decode(Result.self, from: data) else { return .failed }
+        if let value = result.delay, value > 0 { return .ms(value) }
+        return result.message?.lowercased() == "timeout" ? .timeout : .failed
     }
 
-    func probe() throws {
-        do {
-            _ = try curl(["--fail", "--noproxy", "", "--proxy", "http://127.0.0.1:17896", "--max-time", "10",
-                          "-o", "/dev/null", "https://claude.ai/cdn-cgi/trace"])
-        } catch { throw Failure.probe }
+    // Returns the country code that Claude sees and the time the request took.
+    func probe() throws -> String {
+        let start = Date()
+        guard let data = try? curl(["--fail", "--noproxy", "", "--proxy", "http://127.0.0.1:17896", "--max-time", "10",
+                                    "https://claude.ai/cdn-cgi/trace"]),
+              let place = String(decoding: data, as: UTF8.self).split(separator: "\n")
+                .first(where: { $0.hasPrefix("loc=") })?.dropFirst(4),
+              place.count == 2, place.allSatisfy({ $0.isASCII && $0.isUppercase }) else { throw Failure.probe }
+        return "\(place) · \(Int(-start.timeIntervalSinceNow * 1000)) ms"
     }
 }
 
 final class Model: ObservableObject {
-    enum Delay: Equatable { case measuring, ms(Int), failed }
     @Published private(set) var now: String?
     @Published private(set) var routes: [String] = []
     @Published private(set) var delays: [String: Delay] = [:]
+    @Published private(set) var measuredAt: Date?
+    @Published private(set) var reached = false
     @Published private(set) var message = "Reading routes…"
     @Published private(set) var switching = false
     @Published private(set) var probing = false
@@ -86,8 +96,14 @@ final class Model: ObservableObject {
     init(_ controller: Controller) { self.controller = controller }
 
     var online: Bool { now != nil && now != blocked }
+    var measuring: Bool { delays.values.contains(.measuring) }
     var title: String { now == nil ? "Offline" : now == blocked ? "Blocked" : now! }
-    var icon: String { now == nil ? "exclamationmark.shield" : now == blocked ? "shield.slash.fill" : "shield.lefthalf.filled" }
+    var icon: String {
+        if now == blocked { return "shield.slash.fill" }
+        let delay = now.flatMap { delays[$0] }
+        return now == nil || delay == .timeout || delay == .failed ? "exclamationmark.shield" : "shield.lefthalf.filled"
+    }
+    var tint: Color { now == nil ? .orange : now == blocked ? .red : reached ? .green : .accentColor }
 
     func refresh() {
         queue.async {
@@ -102,6 +118,8 @@ final class Model: ObservableObject {
         revision += 1
         switching = true
         probing = false
+        reached = false
+        measuredAt = nil
         message = "Switching…"
         queue.async {
             var failure: Error?
@@ -120,22 +138,34 @@ final class Model: ObservableObject {
         case .success(let state):
             if now != state.now || routes != state.routes || message.hasSuffix("…") && !probing {
                 message = state.now == blocked ? "Pick a route to reconnect" : "Claude access not tested yet"
+                reached = false
             }
             (now, routes) = (state.now, state.routes)
         case .failure(let error):
             now = nil
+            reached = false
             message = (error as? Failure ?? .offline).rawValue
         }
         changed()
     }
 
+    // Opening the panel reuses results for 30 seconds.
+    func measureIfStale() {
+        if measuredAt.map({ -$0.timeIntervalSinceNow > 30 }) ?? true { measure() }
+    }
+
     func measure() {
-        guard online, !delays.values.contains(.measuring) else { return }
+        guard online, !measuring else { return }
+        measuredAt = Date()
+        delays = delays.filter { routes.contains($0.key) }
         for route in routes {
             delays[route] = .measuring
             DispatchQueue.global(qos: .utility).async {
                 let value = self.controller.delay(route)
-                DispatchQueue.main.async { self.delays[route] = value.map { .ms($0) } ?? .failed }
+                DispatchQueue.main.async {
+                    self.delays[route] = value
+                    self.changed()
+                }
             }
         }
     }
@@ -144,15 +174,61 @@ final class Model: ObservableObject {
         guard online, !probing else { return }
         let started = revision
         probing = true
+        reached = false
         message = "Testing Claude…"
         DispatchQueue.global(qos: .utility).async {
-            let failed = (try? self.controller.probe()) == nil
+            let result = try? self.controller.probe()
             DispatchQueue.main.async {
                 guard self.revision == started else { return }
                 self.probing = false
-                self.message = failed ? Failure.probe.rawValue : "Claude answered at "
-                    + Date().formatted(date: .omitted, time: .shortened)
+                self.reached = result != nil
+                self.message = result.map { "Claude answered · " + $0 } ?? Failure.probe.rawValue
             }
+        }
+    }
+
+    #if SNAPSHOT
+    func preview(_ route: String, _ values: [String: Delay], _ text: String, reached passed: Bool = false) {
+        (now, routes, delays, message, reached) = (route, ["Home A · via relay", "Home A · direct", "Home B"], values, text, passed)
+        measuredAt = values.isEmpty ? nil : Date()
+    }
+    #endif
+}
+
+struct Row: View {
+    let route: String
+    let selected: Bool
+    let delay: Delay?
+    let action: () -> Void
+    @State private var hover = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.system(size: 16))
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                Text(route).font(.system(size: 13, weight: selected ? .semibold : .regular)).lineLimit(1)
+                Spacer(minLength: 8)
+                value.font(.system(size: 12)).monospacedDigit()
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 8).fill(
+                selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(hover && enabled ? 0.07 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private var value: some View {
+        switch delay {
+        case .measuring: ProgressView().controlSize(.mini)
+        case .ms(let time): Text("\(time) ms").foregroundStyle(time < 1500 ? .green : .orange)
+        case .timeout: Text("timeout").foregroundStyle(.red)
+        case .failed: Text("failed").foregroundStyle(.red)
+        case nil: Text("—").foregroundStyle(.secondary)
         }
     }
 }
@@ -162,54 +238,72 @@ struct Panel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: model.icon).font(.system(size: 20)).accessibilityHidden(true)
-                    .foregroundStyle(model.now == nil ? .orange : model.online ? Color.accentColor : .red)
+            HStack(spacing: 11) {
+                Image(systemName: model.icon).font(.system(size: 18, weight: .medium)).foregroundStyle(model.tint)
+                    .frame(width: 38, height: 38).background(Circle().fill(model.tint.opacity(0.15)))
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(model.title).font(.headline).lineLimit(1)
+                    Text(model.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                     Text(model.message).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
-                Button(action: model.measure) { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.borderless).disabled(!model.online)
-                    .help("Measure every route without switching").accessibilityLabel("Measure routes")
             }
+            if let now = model.now { path(now) }
             Divider()
-            ForEach(model.routes, id: \.self) { route in
-                Button { model.select(route) } label: {
-                    HStack {
-                        Image(systemName: model.now == route ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(model.now == route ? Color.accentColor : .secondary)
-                        Text(route).lineLimit(1)
-                        Spacer()
-                        delay(route).font(.caption).monospacedDigit()
-                    }.contentShape(Rectangle())
+            VStack(spacing: 2) {
+                HStack {
+                    Text("Routes").fontWeight(.semibold)
+                    Spacer()
+                    if let time = model.measuredAt, !model.measuring {
+                        Text("Measured " + time.formatted(date: .omitted, time: .shortened))
+                    }
+                    Button(action: model.measure) { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.borderless).disabled(!model.online || model.measuring)
+                        .help("Measure every route without switching").accessibilityLabel("Measure routes")
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(model.now == route ? .isSelected : [])
+                .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 10)
+                ForEach(model.routes, id: \.self) { route in
+                    Row(route: route, selected: model.now == route, delay: model.delays[route]) { model.select(route) }
+                }
+                .disabled(model.switching || model.now == nil)
             }
-            .disabled(model.switching || model.now == nil)
             HStack {
-                Button("Test Claude", action: model.probe).disabled(!model.online || model.probing)
-                Spacer()
-                Button("Block", role: .destructive) { model.select(blocked) }
-                    .disabled(model.switching || !model.online)
-                Button("Quit") { NSApp.terminate(nil) }
+                Button(action: model.probe) {
+                    Label("Test Claude", systemImage: "waveform.path.ecg").frame(maxWidth: .infinity)
+                }
+                .disabled(!model.online || model.probing)
+                Button(role: .destructive) { model.select(blocked) } label: {
+                    Label("Block", systemImage: "nosign").frame(maxWidth: .infinity)
+                }
+                .disabled(model.switching || !model.online)
             }
-            Text("Manual switching only. No fallback to a direct connection.")
-                .font(.caption2).foregroundStyle(.secondary)
+            .controlSize(.large)
+            HStack {
+                Text("Never falls back to a direct connection.").foregroundStyle(.secondary)
+                Spacer()
+                Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.borderless)
+            }
+            .font(.system(size: 11))
         }
         .padding(14).frame(width: 320)
     }
 
-    @ViewBuilder private func delay(_ route: String) -> some View {
-        switch model.delays[route] {
-        case .measuring: ProgressView().controlSize(.mini)
-        case .ms(let value): Text("\(value) ms").foregroundStyle(value < 1500 ? .green : .orange)
-        case .failed: Text("failed").foregroundStyle(.red)
-        case nil: Text("—").foregroundStyle(.secondary)
+    private func path(_ now: String) -> some View {
+        let hops = now == blocked ? ["Mac", "Claude"] : ["Mac", now, "Claude"]
+        return HStack(spacing: 5) {
+            ForEach(Array(hops.enumerated()), id: \.offset) { index, hop in
+                if index > 0 {
+                    Image(systemName: now == blocked ? "xmark" : "chevron.right").font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(now == blocked ? Color.red : .secondary)
+                }
+                Text(hop).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(Capsule().fill(hop == now ? Color.accentColor.opacity(0.2) : Color.primary.opacity(0.07)))
+            }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(now == blocked ? "Mac is disconnected from Claude" : hops.joined(separator: " to "))
     }
 }
 
@@ -218,6 +312,7 @@ final class App: NSObject, NSApplicationDelegate {
     private let popover = NSPopover()
     private let model: Model
     private var timer: Timer?
+    private var window: NSWindow?
 
     init(_ controller: Controller) { model = Model(controller) }
 
@@ -226,7 +321,7 @@ final class App: NSObject, NSApplicationDelegate {
         host.sizingOptions = .preferredContentSize
         popover.contentViewController = host
         popover.behavior = .transient
-        item.button?.imagePosition = .imageLeading
+        item.button?.imagePosition = .imageOnly
         item.button?.target = self
         item.button?.action = #selector(toggle)
         model.changed = { [weak self] in self?.draw() }
@@ -237,7 +332,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     private func draw() {
         item.button?.image = NSImage(systemSymbolName: model.icon, accessibilityDescription: "Claude route")
-        item.button?.title = " " + model.title
+        item.button?.toolTip = "Claude route: " + model.title
     }
 
     @objc private func toggle() {
@@ -246,9 +341,57 @@ final class App: NSObject, NSApplicationDelegate {
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
         model.refresh()
-        model.measure()
+        model.measureIfStale()
+    }
+
+    // The menu bar can hide the icon when it is full. Opening the app again shows a window instead.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        let shown = window ?? NSWindow(contentViewController: NSHostingController(rootView: Panel(model: model)))
+        if window == nil {
+            shown.title = "Claude Route"
+            shown.styleMask = [.titled, .closable]
+            shown.isReleasedWhenClosed = false
+            shown.center()
+            window = shown
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        shown.makeKeyAndOrderFront(nil)
+        model.refresh()
+        model.measureIfStale()
+        return false
     }
 }
+
+#if SNAPSHOT
+// Renders README images from sample data: swiftc -D SNAPSHOT ClaudeRoute.swift, then run it with a folder.
+func snapshot(_ folder: String) {
+    let delays: [String: Delay] = ["Home A · via relay": .ms(412), "Home A · direct": .ms(1630), "Home B": .timeout]
+    let states: [(String, (Model) -> Void)] = [
+        ("route", { $0.preview("Home A · via relay", delays, "Claude answered · US · 874 ms", reached: true) }),
+        ("blocked", { $0.preview(blocked, [:], "Pick a route to reconnect") }),
+    ]
+    for (name, setup) in states {
+        for look in [NSAppearance.Name.aqua, .darkAqua] {
+            let model = Model(Controller(socket: ""))
+            setup(model)
+            let view = NSHostingView(rootView: Panel(model: model).background(Color(nsColor: .windowBackgroundColor)))
+            let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -5000, y: -5000), size: view.fittingSize),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: look)
+            window.contentView = view
+            window.orderBack(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: image)
+            let file = "\(folder)/claude-route-\(name)-\(look == .aqua ? "light" : "dark").png"
+            try! image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: file))
+        }
+    }
+}
+_ = NSApplication.shared
+snapshot(CommandLine.arguments[1])
+exit(0)
+#endif
 
 // Usage: ClaudeRoute [--socket PATH] [--status | --select ROUTE]
 var args = Array(CommandLine.arguments.dropFirst())

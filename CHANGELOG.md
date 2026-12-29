@@ -4,6 +4,17 @@ All notable changes to `Claude-Gargantua` (formerly `claude-ip-shield`) are docu
 
 ## [Unreleased]
 
+### Added
+
+- FlClash can now reach the dedicated core through a local PAC file with LuLu, as an alternative to TUN. `setup.sh pac-install` serves the existing PAC template on `127.0.0.1:10000`, and `pac-remove` refuses to run while macOS still uses it.
+- `audit_claude_ip.sh --desktop-path auto|tun|pac`. The JSON schema and exit codes are unchanged.
+- `Claude Route.app` shows the current path, the country Claude sees, and timeouts separately from failures. It opens as a window when the menu bar hides its icon.
+- README screenshots of the menu app and a masked exit check, and instructions for choosing FlClash routes by hand.
+
+### Fixed
+
+- The audit reported a failure for FlClash setups that use a PAC file and the strict LuLu rules. The guides described TUN as the only path for Claude Desktop.
+
 ## [1.5.1] - 2026-12-28
 
 ### Fixed

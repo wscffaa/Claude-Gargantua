@@ -220,6 +220,7 @@ class AuditFixtureEnv:
         self.claude_log_path = tmp_dir / "claude-main.log"
         self.claude_versions_dir = tmp_dir / "claude-versions"
         self.flclash_core_plist_path = tmp_dir / "LaunchAgents" / "local.claude-egress.core.plist"
+        self.flclash_pac_plist_path = tmp_dir / "LaunchAgents" / "local.claude-egress.pac.plist"
 
         self.netstat_stub = self.bin_dir / "netstat-stub"
         self.set_listener_state(listening=True, style=netstat_style)
@@ -357,6 +358,7 @@ else:
         merged["AUDIT_PLUGINKIT_CMD"] = str(self.pluginkit_stub)
         merged["AUDIT_PS_CMD"] = str(self.ps_stub)
         merged["AUDIT_FLCLASH_CORE_PLIST"] = str(self.flclash_core_plist_path)
+        merged["AUDIT_FLCLASH_PAC_PLIST"] = str(self.flclash_pac_plist_path)
         if extra_env:
             merged.update(extra_env)
         return merged
@@ -2620,6 +2622,37 @@ process.stdout.write(JSON.stringify(out.rules.slice(0, -1)));
                 for prefix in local_v4:
                     self.assertLess(rules.index(f"IP-CIDR,{prefix},DIRECT,no-resolve"), reject_index)
             self.assertFalse(any(r.endswith(",DIRECT") and r.startswith("DOMAIN-SUFFIX,") for r in rules))
+
+    def test_flclash_desktop_path_selects_pac_and_lulu_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            (fx.apps_dir / "FlClash.app").mkdir()
+
+            def audit(*args):
+                res = fx.run_audit("--client", "flclash", "--json", *args)
+                return res.returncode, {c["id"]: c for c in json.loads(res.stdout)["checks"]}
+
+            self.assertEqual(fx.run_audit("--desktop-path", "bogus", "--offline").returncode, 2)
+            # Strict LuLu rules break the TUN path, but the PAC path needs them.
+            code, checks = audit()
+            self.assertEqual((code, checks["lulu_rules"]["status"], checks["pac"]["status"]), (1, "fail", "skip"))
+            code, checks = audit("--desktop-path", "pac")
+            self.assertEqual((code, checks["lulu_rules"]["status"], checks["pac"]["status"]), (3, "pass", "pass"))
+            self.assertEqual(checks["flclash_runtime"]["details"]["desktopPath"], "pac")
+
+            # The installed PAC service selects the PAC path, and an explicit option wins.
+            fx.flclash_pac_plist_path.parent.mkdir()
+            fx.flclash_pac_plist_path.write_text("stub", encoding="utf-8")
+            self.assertEqual(audit()[0], 3)
+            self.assertEqual(audit("--desktop-path", "tun")[0], 1)
+
+            # FlClash's own System Proxy switch replaces the PAC setting.
+            fx.set_scutil_pac(enabled=False)
+            self.assertEqual(audit()[1]["pac"]["status"], "fail")
+            fx.set_scutil_pac(enabled=True)
+            # The PAC path is not fail-closed without the LuLu rules.
+            fx.write_lulu_rules([])
+            self.assertEqual(audit()[1]["lulu_rules"]["status"], "fail")
 
     def test_client_selection_and_flclash_audit_contract(self):
         with tempfile.TemporaryDirectory() as tmp:

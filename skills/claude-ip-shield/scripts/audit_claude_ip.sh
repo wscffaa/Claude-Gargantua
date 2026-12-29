@@ -5,6 +5,7 @@ set -euo pipefail
 # Performs zero writes to host configuration or system state and never uses sudo.
 
 CLIENT_MODE="auto"
+DESKTOP_PATH="auto"
 PORT=17896
 PAC_PORT=10000
 PAC_URL=""
@@ -16,6 +17,7 @@ LULU_PLIST_PATH="/Library/Objective-See/LuLu/preferences.plist"
 LULU_RULES_PATH="/Library/Objective-See/LuLu/rules.plist"
 LULU_RULES_EXPLICIT=0
 FLCLASH_CORE_PLIST_PATH="${AUDIT_FLCLASH_CORE_PLIST:-${HOME}/Library/LaunchAgents/local.claude-egress.core.plist}"
+FLCLASH_PAC_PLIST_PATH="${AUDIT_FLCLASH_PAC_PLIST:-${HOME}/Library/LaunchAgents/local.claude-egress.pac.plist}"
 CLAUDE_LOG_PATH="${HOME}/Library/Logs/Claude/main.log"
 CLAUDE_VERSIONS_DIR="${AUDIT_CLAUDE_VERSIONS_DIR:-${HOME}/.local/share/claude/versions}"
 HOSTS_FILE="${AUDIT_HOSTS_FILE:-/etc/hosts}"
@@ -49,8 +51,10 @@ Options:
   --json                 Emit compact structured JSON report
   --offline              Skip live curl network probes and live PAC fetch
   --client <mode>        Layer 1 client mode: auto|clash-party|flclash (default: auto)
+  --desktop-path <path>  How Claude Desktop reaches the port with FlClash: auto|tun|pac (default: auto,
+                         which means pac if ~/Library/LaunchAgents/local.claude-egress.pac.plist exists)
   --port <port>          Dedicated localhost proxy port (default: 17896, decimal 1..65535)
-  --pac-port <port>      Clash Party local PAC port (default: 10000, decimal 1..65535)
+  --pac-port <port>      Local PAC port (default: 10000, decimal 1..65535)
   --pac-url <url>        Local PAC URL to verify in online mode (default: http://127.0.0.1:<pac-port>/pac)
   --pac-file <path>      Audit a local PAC file directly (works in --offline mode too)
   --settings <path>      Path to Claude settings.json (default: ~/.claude/settings.json)
@@ -110,6 +114,11 @@ while [[ $# -gt 0 ]]; do
     --client)
       [[ $# -ge 2 ]] || die_usage "--client requires a value"
       CLIENT_MODE="$2"
+      shift 2
+      ;;
+    --desktop-path)
+      [[ $# -ge 2 ]] || die_usage "--desktop-path requires a value"
+      DESKTOP_PATH="$2"
       shift 2
       ;;
     --flclash-core-plist)
@@ -179,6 +188,11 @@ case "$CLIENT_MODE" in
   *) die_usage "invalid --client value '${CLIENT_MODE}' (must be auto, clash-party, or flclash)" ;;
 esac
 
+case "$DESKTOP_PATH" in
+  auto|tun|pac) ;;
+  *) die_usage "invalid --desktop-path value '${DESKTOP_PATH}' (must be auto, tun, or pac)" ;;
+esac
+
 # Strict decimal validation (rejects leading zeros like 08 and >5-digit ints safely on Bash 3.2+).
 if ! [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( 10#$PORT < 1 || 10#$PORT > 65535 )); then
   die_usage "invalid --port value '${PORT}' (must be a decimal integer in 1..65535)"
@@ -224,6 +238,8 @@ fi
 
 export AUDIT_CLIENT_MODE="$CLIENT_MODE"
 export AUDIT_FLCLASH_CORE_PLIST_PATH="$FLCLASH_CORE_PLIST_PATH"
+export AUDIT_DESKTOP_PATH="$DESKTOP_PATH"
+export AUDIT_FLCLASH_PAC_PLIST_PATH="$FLCLASH_PAC_PLIST_PATH"
 export AUDIT_PORT="$PORT"
 export AUDIT_PAC_PORT="$PAC_PORT"
 export AUDIT_PAC_URL="$PAC_URL"
@@ -263,6 +279,8 @@ import urllib.parse
 
 CLIENT_MODE = os.environ["AUDIT_CLIENT_MODE"]
 FLCLASH_CORE_PLIST_PATH = os.environ["AUDIT_FLCLASH_CORE_PLIST_PATH"]
+DESKTOP_PATH = os.environ["AUDIT_DESKTOP_PATH"]
+FLCLASH_PAC_PLIST_PATH = os.environ["AUDIT_FLCLASH_PAC_PLIST_PATH"]
 PORT = int(os.environ["AUDIT_PORT"])
 PORT_STR = str(PORT)
 PAC_PORT = int(os.environ["AUDIT_PAC_PORT"])
@@ -416,6 +434,17 @@ def detect_client():
     else:
         SELECTED_CLIENT = "unknown"
         SELECTED_CLIENT_REASON = "no_supported_client_found"
+
+
+def flclash_uses_pac():
+    if SELECTED_CLIENT != "flclash":
+        return False
+    return DESKTOP_PATH == "pac" or (DESKTOP_PATH == "auto" and os.path.exists(FLCLASH_PAC_PLIST_PATH))
+
+
+def flclash_uses_tun():
+    """With a local PAC, Desktop needs the same PAC and LuLu checks as with Clash Party."""
+    return SELECTED_CLIENT == "flclash" and not flclash_uses_pac()
 
 
 def add_check(check_id, status, summary, details=None):
@@ -1191,7 +1220,7 @@ def check_hosts_file():
 def check_lulu_preferences():
     global resolved_active_rules_path, lulu_disabled_for_flclash
 
-    if SELECTED_CLIENT == "flclash":
+    if flclash_uses_tun():
         lulu_app = os.path.exists(os.path.join(APPS_DIR, "LuLu.app"))
         if not lulu_app and not os.path.exists(LULU_PLIST_PATH):
             add_check(
@@ -1581,7 +1610,7 @@ def directory_prefix_overlaps_protected_claude(dir_pattern, claude_code_prefixes
 
 def check_lulu_rules():
     rules_path = resolved_active_rules_path
-    if SELECTED_CLIENT == "flclash":
+    if flclash_uses_tun():
         if lulu_disabled_for_flclash:
             add_check(
                 "lulu_rules",
@@ -2037,7 +2066,7 @@ def validate_pac_content(pac_text):
 
 
 def check_pac():
-    if SELECTED_CLIENT == "flclash":
+    if flclash_uses_tun():
         add_check(
             "pac",
             "skip",
@@ -2215,7 +2244,7 @@ def check_claude_desktop_log():
         "errInvalidHandleCount": err_count,
     }
 
-    if SELECTED_CLIENT == "flclash":
+    if flclash_uses_tun():
         details["observationOnly"] = True
         add_check(
             "claude_desktop_log",
@@ -2804,11 +2833,18 @@ def check_live_probes():
 def check_flclash_runtime():
     if SELECTED_CLIENT != "flclash":
         return
+    details = {"client": "flclash", "requiresSudoCheck": True, "requiresManualFlClashCheck": True}
+    killswitch = "Run `sudo sh skills/claude-ip-shield/flclash/killswitch.sh status` to check pf"
+    if flclash_uses_pac():
+        details["desktopPath"] = "pac"
+        summary = "Confirm FlClash's own System Proxy switch is off, because it replaces the PAC setting. " + killswitch + " if you installed it (optional with LuLu)"
+    else:
+        summary = killswitch + ", and confirm FlClash is in rule mode with TUN enabled and flclash-relay.js attached to the active profile"
     add_check(
         "flclash_runtime",
         "unverified",
-        "Run `sudo sh skills/claude-ip-shield/flclash/killswitch.sh status` to check pf, and confirm FlClash is in rule mode with TUN enabled and flclash-relay.js attached to the active profile",
-        {"client": "flclash", "requiresSudoCheck": True, "requiresManualFlClashCheck": True},
+        summary,
+        details,
     )
 
 

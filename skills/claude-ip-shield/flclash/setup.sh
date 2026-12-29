@@ -1,6 +1,6 @@
 #!/bin/bash
 # FlClash Layer 1 setup: dedicated core, menu bar selector, separate browser, CLI proxy pinning.
-# Usage: setup.sh check|install|uninstall   (never needs sudo)
+# Usage: setup.sh check|install|uninstall|pac-install [FLCLASH_PORT]|pac-remove   (never needs sudo)
 # Contributed by @lucasmen9527.
 set -euo pipefail
 
@@ -12,6 +12,8 @@ agents="$HOME/Library/LaunchAgents"
 settings="$HOME/.claude/settings.json"
 core=local.claude-egress.core
 menu=local.claude-egress.menu
+pac=local.claude-egress.pac
+pac_url=http://127.0.0.1:10000/pac
 core_port=17896
 core_host=127.0.0.1
 core_listener=claude-only
@@ -130,7 +132,10 @@ PY
 # Refuse to replace or remove a LaunchAgent plist that this installer did not write.
 check_plist_safe() {
   local expected=(mihomo -d "$dir" -f "$config")
-  [[ "$1" == "$core" ]] || expected=("$apps/Claude Route.app/Contents/MacOS/ClaudeRoute" --socket "$dir/$core_socket")
+  case "$1" in
+    "$menu") expected=("$apps/Claude Route.app/Contents/MacOS/ClaudeRoute" --socket "$dir/$core_socket") ;;
+    "$pac") expected=(/usr/bin/python3 "$dir/pac_server.py") ;;
+  esac
   /usr/bin/python3 - "$agents/$1.plist" "$1" "${expected[@]}" <<'PY'
 import os, plistlib, stat, sys
 
@@ -630,16 +635,60 @@ install() {
 
 Three steps are left for you:
 1. Click the shield in the menu bar and pick a route. REJECT means blocked, and a first install always starts there.
-2. In FlClash, add this override script, attach it to every profile, and use rule mode with TUN on:
-   $src/flclash-relay.js
-3. Turn on the firewall:
+2. Choose how Claude Desktop reaches the core:
+   TUN: in FlClash, add this override script, attach it to every profile, and use rule mode with TUN on:
+     $src/flclash-relay.js
+   PAC and LuLu: run  bash "$src/setup.sh" pac-install
+3. Turn on the pf firewall. It is required with TUN and optional with PAC and LuLu:
    sudo sh "$src/killswitch.sh" install
 Then restart Claude Code.
 NEXT
 }
 
+# The system proxy settings point at our PAC file.
+pac_in_use() { scutil --proxy | grep -qF "ProxyAutoConfigURLString : $pac_url"; }
+
+pac_ready() { curl -q -sf --noproxy '*' --max-time 2 "$pac_url" 2>/dev/null | cmp -s - "$dir/claude.pac"; }
+
+# Serve the Clash Party PAC template, so that Claude Desktop reaches the core without TUN.
+pac_install() {
+  local port="${1:-7890}"
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 && "$port" -ne "$core_port" && "$port" -ne 10000 ]] \
+    || die "'$port' cannot be FlClash's mixed port"
+  core_ready || die "the dedicated core is not running; run '$0 install' first"
+  check_plist_safe "$pac"
+  stop "$pac" || die "$pac did not unload in time"
+  if nc -z 127.0.0.1 10000 2>/dev/null; then die "another program already listens on 127.0.0.1:10000"; fi
+  umask 077
+  cp "$src/pac_server.py" "$dir/pac_server.py"
+  sed "s/%mixed-port%/$port/" "$src/../templates/clash-party.pac" > "$dir/claude.pac"
+  plist "$pac" yes "$dir/pac.log" /usr/bin/python3 "$dir/pac_server.py"
+  start "$pac"
+  wait_for 20 pac_ready || die "$pac_url does not answer; see $dir/pac.log"
+  cat <<NEXT
+The PAC file is served at $pac_url. Other traffic goes to FlClash on port $port.
+Left for you, in this order:
+1. Add the LuLu rules from $src/../templates/lulu-rules.template.json.
+2. Turn off System Proxy in FlClash. It would replace the PAC setting.
+3. Note your current setting, then switch each network service you use:
+   networksetup -getautoproxyurl Wi-Fi
+   networksetup -setautoproxyurl Wi-Fi $pac_url
+4. Restart Claude Desktop.
+NEXT
+}
+
+pac_remove() {
+  # Without its PAC file, macOS connects directly.
+  if pac_in_use; then die "macOS still uses $pac_url. Quit the Claude apps and change the automatic proxy setting first"; fi
+  check_plist_safe "$pac"
+  stop "$pac" || die "$pac did not unload in time; keeping installed files"
+  rm -f "$agents/$pac.plist" "$dir/pac_server.py" "$dir/claude.pac" "$dir/pac.log"
+  say "Removed the PAC service"
+}
+
 uninstall() {
   local label name old_pid rc=0
+  [[ ! -e "$agents/$pac.plist" ]] || die "the PAC service is still installed; run '$0 pac-remove' first"
   for label in "$menu" "$core"; do
     check_plist_safe "$label"
     [[ "$(service_state "$label")" != unknown ]] || die "failed to query $label; keeping installed files"
@@ -674,5 +723,7 @@ NEXT
 
 case "${1:-}" in
   check | install | uninstall) "$1" ;;
-  *) say "Usage: $0 check|install|uninstall" >&2; exit 2 ;;
+  pac-install) pac_install "${2:-}" ;;
+  pac-remove) pac_remove ;;
+  *) say "Usage: $0 check|install|uninstall|pac-install [FLCLASH_PORT]|pac-remove" >&2; exit 2 ;;
 esac
