@@ -123,6 +123,7 @@ jobs:
               "tests.test_flclash.SetupValidationAndSettings.test_plist_symlink_and_hardlink_rejected",
               "tests.test_flclash.Firewall.test_status_fails_when_pf_disabled_or_anchor_unreachable",
               "tests.test_flclash.Browser.test_preferences_keep_existing_values",
+              "tests.test_flclash.PacServer.test_serves_only_the_pac_file_to_its_own_address",
           }
           if os.environ.get("RUNNER_OS") == "macOS":
               required_ids |= {
@@ -139,6 +140,7 @@ jobs:
                   "tests.test_flclash.Setup.test_uninstall_fails_when_old_pid_still_listens",
                   "tests.test_flclash.Setup.test_uninstall_ignores_a_foreign_listener_when_the_core_was_not_running",
                   "tests.test_flclash.Setup.test_install_switch_and_uninstall",
+                  "tests.test_flclash.Setup.test_pac_service_install_and_remove",
                   "tests.test_flclash.Firewall.test_rules_and_daemon_are_valid",
               }
           missing_or_skipped = sorted(required_ids - result.passed_ids)

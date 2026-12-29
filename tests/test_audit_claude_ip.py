@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import plistlib
 import re
+import shlex
+import shutil
 import socket
 import stat
 import struct
@@ -11,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -220,6 +224,7 @@ class AuditFixtureEnv:
         self.claude_log_path = tmp_dir / "claude-main.log"
         self.claude_versions_dir = tmp_dir / "claude-versions"
         self.flclash_core_plist_path = tmp_dir / "LaunchAgents" / "local.claude-egress.core.plist"
+        self.flclash_pac_plist_path = tmp_dir / "LaunchAgents" / "local.claude-egress.pac.plist"
 
         self.netstat_stub = self.bin_dir / "netstat-stub"
         self.set_listener_state(listening=True, style=netstat_style)
@@ -319,11 +324,13 @@ if not argv or argv[0] != "-q":
     sys.exit(91)
 
 url = argv[-1]
-if url.endswith("/pac"):
+if url == "http://127.0.0.1:{self.pac_port}/pac":
     if "--noproxy" not in argv or argv[argv.index("--noproxy") + 1] != "*":
         sys.stderr.write("missing --noproxy '*' for PAC fetch\\n")
         sys.exit(94)
     sys.stdout.write({json.dumps(pac_text)})
+    if "--write-out" in argv:
+        sys.stdout.write("\\n200")
     sys.exit(0)
 
 if "--noproxy" not in argv or argv[argv.index("--noproxy") + 1] != "":
@@ -357,6 +364,7 @@ else:
         merged["AUDIT_PLUGINKIT_CMD"] = str(self.pluginkit_stub)
         merged["AUDIT_PS_CMD"] = str(self.ps_stub)
         merged["AUDIT_FLCLASH_CORE_PLIST"] = str(self.flclash_core_plist_path)
+        merged["AUDIT_FLCLASH_PAC_PLIST"] = str(self.flclash_pac_plist_path)
         if extra_env:
             merged.update(extra_env)
         return merged
@@ -2621,6 +2629,255 @@ process.stdout.write(JSON.stringify(out.rules.slice(0, -1)));
                     self.assertLess(rules.index(f"IP-CIDR,{prefix},DIRECT,no-resolve"), reject_index)
             self.assertFalse(any(r.endswith(",DIRECT") and r.startswith("DOMAIN-SUFFIX,") for r in rules))
 
+    def test_flclash_desktop_path_selects_pac_and_lulu_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            (fx.apps_dir / "FlClash.app").mkdir()
+            self.set_flclash_pac(fx)
+
+            def audit(*args):
+                res = fx.run_audit("--client", "flclash", "--json", *args)
+                return res.returncode, {c["id"]: c for c in json.loads(res.stdout)["checks"]}
+
+            self.assertEqual(fx.run_audit("--desktop-path", "bogus", "--offline").returncode, 2)
+            # Strict LuLu rules break the TUN path, but the PAC path needs them.
+            fx.set_scutil_pac(enabled=False)
+            code, checks = audit()
+            self.assertEqual((code, checks["lulu_rules"]["status"], checks["pac"]["status"]), (1, "fail", "skip"))
+            fx.set_scutil_pac(enabled=True)
+            code, checks = audit("--desktop-path", "pac", "--pac-url", "http://127.0.0.1:10000/pac")
+            self.assertEqual((code, checks["lulu_rules"]["status"], checks["pac"]["status"]), (3, "pass", "pass"))
+            self.assertEqual(checks["flclash_runtime"]["details"]["desktopPath"], "pac")
+
+            # The installed PAC service selects the PAC path, and an explicit option wins.
+            self.set_flclash_pac_agent(fx)
+            code, checks = audit()
+            self.assertEqual((code, checks["pac"]["status"]), (3, "pass"))
+            self.assertTrue(checks["pac"]["details"]["systemPacUrlMatches"])
+            self.assertEqual(audit("--desktop-path", "tun")[0], 1)
+
+            # FlClash's own System Proxy switch replaces the PAC setting.
+            fx.set_scutil_pac(enabled=False)
+            self.assertEqual(audit()[1]["pac"]["status"], "fail")
+            fx.set_scutil_pac(enabled=True)
+            # The PAC path is not fail-closed without the LuLu rules.
+            fx.write_lulu_rules([])
+            self.assertEqual(audit()[1]["lulu_rules"]["status"], "fail")
+
+    def set_flclash_pac(self, fx, mixed_port=7890):
+        template = (TEMPLATES_DIR / "clash-party.pac").read_text(encoding="utf-8")
+        body = template.replace("%mixed-port%", str(mixed_port))
+        fx.set_scutil_pac()
+        fx.set_curl_ok(body)
+        return body
+
+    def set_flclash_pac_agent(self, fx):
+        plist = fx.flclash_pac_plist_path
+        plist.parent.mkdir(exist_ok=True)
+        plist.write_bytes(plistlib.dumps({
+            "Label": "local.claude-egress.pac",
+            "ProgramArguments": ["/usr/bin/python3", str(Path.home() / ".config/claude-egress/pac_server.py")],
+        }))
+        launchctl = fx.bin_dir / "launchctl"
+        state = f"\tpath = {plist}\n\tstate = running\n\tpid = 123\n"
+        make_executable(launchctl, "#!/usr/bin/env python3\nprint(" + repr(state) + ")\n")
+        return launchctl
+
+    def get_flclash_pac_check(self, fx, *args):
+        result = fx.run_audit("--client", "flclash", "--json", *args)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["schemaVersion"], 1)
+        return next(c for c in payload["checks"] if c["id"] == "pac")
+
+    def test_flclash_pac_requires_http_200_and_valid_utf8(self):
+        response = (200, b"")
+
+        class PacHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                status, body = response
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # curl closes the connection when Content-Length exceeds the limit.
+
+            def log_message(self, *_args):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp, http.server.HTTPServer(("127.0.0.1", 0), PacHandler) as server:
+            fx = AuditFixtureEnv(Path(tmp), pac_port=server.server_port)
+            (fx.apps_dir / "FlClash.app").mkdir()
+            body = self.set_flclash_pac(fx).encode("utf-8")
+            url = f"http://127.0.0.1:{server.server_port}/pac"
+            real_curl = shutil.which("curl")
+            self.assertIsNotNone(real_curl, "curl is needed for the local HTTP PAC fixture")
+            probes = fx.curl_stub.with_name("curl-probes")
+            fx.curl_stub.rename(probes)
+            make_executable(fx.curl_stub, f"""#!/bin/sh
+for url; do :; done
+if [ "$url" = {shlex.quote(url)} ]; then exec {shlex.quote(real_curl)} "$@"; fi
+exec {shlex.quote(str(probes))} "$@"
+""")
+
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                for label, status, content, expected, error in (
+                    ("ok", 200, body, "pass", None),
+                    ("redirect", 302, body, "fail", None),
+                    ("not_found", 404, body, "fail", None),
+                    ("server_error", 500, body, "fail", None),
+                    ("invalid_utf8", 200, body + b"\xff", "fail", "invalid_utf8"),
+                    ("binary_pac", 200, body + b"\0", "fail", "binary_pac"),
+                    ("oversized", 200, body + b" " * (1024 * 1024), "fail", None),
+                ):
+                    with self.subTest(label=label):
+                        response = (status, content)
+                        pac = self.get_flclash_pac_check(fx, "--desktop-path", "pac", "--pac-url", url)
+                        self.assertEqual(pac["status"], expected)
+                        self.assertEqual(pac["details"]["pacFetched"], expected == "pass")
+                        if status != 200:
+                            self.assertEqual(pac["details"]["fetchHttpStatus"], status)
+                        if error:
+                            self.assertEqual(pac["details"]["pacError"], error)
+                        if label == "oversized":
+                            self.assertIn("exceeds the size limit", pac["summary"])
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_pac_file_rejects_invalid_utf8_with_json_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            path = fx.root / "invalid.pac"
+            path.write_bytes(b"\xff")
+            result = fx.run_audit("--offline", "--pac-file", str(path), "--json")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["schemaVersion"], 1)
+            pac = next(c for c in payload["checks"] if c["id"] == "pac")
+            self.assertEqual(pac["status"], "fail")
+            self.assertEqual(pac["details"]["pacError"], "invalid_utf8")
+
+    def test_flclash_auto_detects_active_local_pac_with_missing_plist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            (fx.apps_dir / "FlClash.app").mkdir()
+            self.assertFalse(fx.flclash_pac_plist_path.exists())
+            for url in ("http://127.0.0.1:10000/pac", "http://localhost:10000/claude.pac"):
+                with self.subTest(url=url):
+                    fx.set_scutil_pac(pac_url=url)
+                    result = fx.run_audit("--client", "flclash", "--desktop-path", "auto", "--json")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    payload = json.loads(result.stdout)
+                    self.assertEqual(payload["schemaVersion"], 1)
+                    checks = {c["id"]: c for c in payload["checks"]}
+                    self.assertEqual(checks["pac"]["status"], "fail")
+                    self.assertEqual(checks["flclash_runtime"]["details"]["desktopPath"], "pac")
+                    self.assertIn("plist is missing", checks["pac"]["summary"])
+            self.assertEqual(self.get_flclash_pac_check(fx, "--desktop-path", "tun")["status"], "skip")
+
+    def test_flclash_pac_system_state_must_be_verifiable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            (fx.apps_dir / "FlClash.app").mkdir()
+            self.set_flclash_pac(fx)
+            self.set_flclash_pac_agent(fx)
+            for output in ("exit 1", "exit 0", "echo 'proxy : incomplete'"):
+                with self.subTest(scutil=output):
+                    make_executable(fx.scutil_stub, f"#!/bin/sh\n{output}\n")
+                    pac = self.get_flclash_pac_check(fx)
+                    self.assertEqual(pac["status"], "unverified")
+                    self.assertFalse(pac["details"]["systemPacChecked"])
+                    self.assertTrue(pac["details"]["pacSyntaxEvaluated"])
+
+    def test_flclash_pac_rejects_broken_javascript_and_wrong_routes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            (fx.apps_dir / "FlClash.app").mkdir()
+            body = self.set_flclash_pac(fx)
+            self.set_flclash_pac_agent(fx)
+            broken_pacs = {
+                "syntax": body + "\nvar broken = ;",
+                "protected-direct": body.replace("return CLAUDE_PROXY;", 'return "DIRECT";'),
+                "protected-wrong-port": body.replace("return CLAUDE_PROXY;", 'return "PROXY 127.0.0.1:7890";'),
+                "protected-direct-fallback": body.replace("return CLAUDE_PROXY;", 'return CLAUDE_PROXY + "; DIRECT";'),
+                "loopback-proxied": body.replace('return "DIRECT";', "return DEFAULT_PROXY;"),
+                "public-dedicated": body.replace("return DEFAULT_PROXY;", 'return "DIRECT; " + CLAUDE_PROXY;'),
+                "public-empty": body.replace("return DEFAULT_PROXY;", 'return "";'),
+                "public-malformed": body.replace("return DEFAULT_PROXY;", 'return "PROXY 127.0.0.1:65536";'),
+            }
+            for problem, broken in broken_pacs.items():
+                with self.subTest(problem=problem):
+                    fx.set_curl_ok(broken)
+                    pac = self.get_flclash_pac_check(fx)
+                    self.assertEqual(pac["status"], "fail")
+                    self.assertTrue(pac["details"]["systemPacChecked"])
+                    self.assertTrue(pac["details"]["pacSyntaxEvaluated"])
+                    self.assertFalse(pac["details"]["pacRoutesMatch"])
+
+    def test_flclash_pac_accepts_public_direct_or_mixed_proxy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            (fx.apps_dir / "FlClash.app").mkdir()
+            body = self.set_flclash_pac(fx, mixed_port=7893)
+            self.set_flclash_pac_agent(fx)
+            for route in ("DEFAULT_PROXY", '"DIRECT"', '"SOCKS5 localhost:7893"'):
+                with self.subTest(route=route):
+                    fx.set_curl_ok(body.replace("return DEFAULT_PROXY;", f"return {route};"))
+                    pac = self.get_flclash_pac_check(fx)
+                    self.assertEqual(pac["status"], "pass")
+                    self.assertTrue(pac["details"]["systemPacUrlMatches"])
+                    self.assertTrue(pac["details"]["pacRoutesMatch"])
+
+    def test_flclash_pac_without_node_is_unverified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            (fx.apps_dir / "FlClash.app").mkdir()
+            self.set_flclash_pac(fx)
+            self.set_flclash_pac_agent(fx)
+            for name in ("bash", "sh", "python3", "awk", "cat"):
+                (fx.bin_dir / name).symlink_to(shutil.which(name))
+            result = fx.run_audit("--client", "flclash", "--json", extra_env={"PATH": str(fx.bin_dir)})
+            pac = next(c for c in json.loads(result.stdout)["checks"] if c["id"] == "pac")
+            self.assertEqual(pac["status"], "unverified")
+            self.assertTrue(pac["details"]["systemPacChecked"])
+            self.assertFalse(pac["details"]["pacSyntaxEvaluated"])
+
+    def test_flclash_auto_flags_malformed_or_symlinked_pac_plist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            (fx.apps_dir / "FlClash.app").mkdir()
+            self.set_flclash_pac(fx)
+            plist = fx.flclash_pac_plist_path
+            plist.parent.mkdir()
+            plist.write_text('<?xml version="1.0"?><plist><dict>')
+            self.assertEqual(self.get_flclash_pac_check(fx)["status"], "fail")
+            plist.unlink()
+            plist.symlink_to(plist.with_name("missing.plist"))
+            self.assertEqual(self.get_flclash_pac_check(fx)["status"], "fail")
+
+    def test_flclash_managed_agent_absence_and_unknown_gui_domain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            (fx.apps_dir / "FlClash.app").mkdir()
+            self.set_flclash_pac(fx)
+            self.assertEqual(self.get_flclash_pac_check(fx, "--desktop-path", "pac")["status"], "fail")
+            launchctl = self.set_flclash_pac_agent(fx)
+            for gui_status, expected in ((0, "fail"), (113, "unverified")):
+                with self.subTest(gui_status=gui_status):
+                    make_executable(launchctl, f"""#!/bin/sh
+case "$2" in
+  */local.claude-egress.pac) exit 113 ;;
+  *) echo synthetic-gui-domain; exit {gui_status} ;;
+esac
+""")
+                    pac = self.get_flclash_pac_check(fx)
+                    self.assertEqual(pac["status"], expected)
+                    self.assertEqual(pac["details"]["pacLaunchAgentChecked"], gui_status == 0)
+
     def test_client_selection_and_flclash_audit_contract(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -2643,6 +2900,7 @@ process.stdout.write(JSON.stringify(out.rules.slice(0, -1)));
             # 3. Core plist present (even alongside Clash Party.app) -> auto selects flclash
             fx.flclash_core_plist_path.parent.mkdir(parents=True, exist_ok=True)
             fx.flclash_core_plist_path.write_text("stub", encoding="utf-8")
+            fx.set_scutil_pac(enabled=False)
             res_strict_lulu = fx.run_audit("--offline", "--json")
             data, cmap = checks_by_id(res_strict_lulu)
             self.assertEqual((data["client"], data["clientReason"]), ("flclash", "flclash_core_plist_present"))

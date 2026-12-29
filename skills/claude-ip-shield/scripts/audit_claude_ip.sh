@@ -5,6 +5,7 @@ set -euo pipefail
 # Performs zero writes to host configuration or system state and never uses sudo.
 
 CLIENT_MODE="auto"
+DESKTOP_PATH="auto"
 PORT=17896
 PAC_PORT=10000
 PAC_URL=""
@@ -16,6 +17,7 @@ LULU_PLIST_PATH="/Library/Objective-See/LuLu/preferences.plist"
 LULU_RULES_PATH="/Library/Objective-See/LuLu/rules.plist"
 LULU_RULES_EXPLICIT=0
 FLCLASH_CORE_PLIST_PATH="${AUDIT_FLCLASH_CORE_PLIST:-${HOME}/Library/LaunchAgents/local.claude-egress.core.plist}"
+FLCLASH_PAC_PLIST_PATH="${AUDIT_FLCLASH_PAC_PLIST:-${HOME}/Library/LaunchAgents/local.claude-egress.pac.plist}"
 CLAUDE_LOG_PATH="${HOME}/Library/Logs/Claude/main.log"
 CLAUDE_VERSIONS_DIR="${AUDIT_CLAUDE_VERSIONS_DIR:-${HOME}/.local/share/claude/versions}"
 HOSTS_FILE="${AUDIT_HOSTS_FILE:-/etc/hosts}"
@@ -49,9 +51,11 @@ Options:
   --json                 Emit compact structured JSON report
   --offline              Skip live curl network probes and live PAC fetch
   --client <mode>        Layer 1 client mode: auto|clash-party|flclash (default: auto)
+  --desktop-path <path>  How Claude Desktop reaches the port with FlClash: auto|tun|pac (default: auto,
+                         which selects pac if the managed plist exists or macOS uses the local PAC port)
   --port <port>          Dedicated localhost proxy port (default: 17896, decimal 1..65535)
-  --pac-port <port>      Clash Party local PAC port (default: 10000, decimal 1..65535)
-  --pac-url <url>        Local PAC URL to verify in online mode (default: http://127.0.0.1:<pac-port>/pac)
+  --pac-port <port>      Local PAC port (default: 10000, decimal 1..65535)
+  --pac-url <url>        Local PAC URL override (default: http://127.0.0.1:<pac-port>/pac)
   --pac-file <path>      Audit a local PAC file directly (works in --offline mode too)
   --settings <path>      Path to Claude settings.json (default: ~/.claude/settings.json)
   --lulu-plist <path>    Path to LuLu preferences plist (default: /Library/Objective-See/LuLu/preferences.plist)
@@ -110,6 +114,11 @@ while [[ $# -gt 0 ]]; do
     --client)
       [[ $# -ge 2 ]] || die_usage "--client requires a value"
       CLIENT_MODE="$2"
+      shift 2
+      ;;
+    --desktop-path)
+      [[ $# -ge 2 ]] || die_usage "--desktop-path requires a value"
+      DESKTOP_PATH="$2"
       shift 2
       ;;
     --flclash-core-plist)
@@ -179,6 +188,11 @@ case "$CLIENT_MODE" in
   *) die_usage "invalid --client value '${CLIENT_MODE}' (must be auto, clash-party, or flclash)" ;;
 esac
 
+case "$DESKTOP_PATH" in
+  auto|tun|pac) ;;
+  *) die_usage "invalid --desktop-path value '${DESKTOP_PATH}' (must be auto, tun, or pac)" ;;
+esac
+
 # Strict decimal validation (rejects leading zeros like 08 and >5-digit ints safely on Bash 3.2+).
 if ! [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( 10#$PORT < 1 || 10#$PORT > 65535 )); then
   die_usage "invalid --port value '${PORT}' (must be a decimal integer in 1..65535)"
@@ -186,8 +200,11 @@ fi
 if ! [[ "$PAC_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( 10#$PAC_PORT < 1 || 10#$PAC_PORT > 65535 )); then
   die_usage "invalid --pac-port value '${PAC_PORT}' (must be a decimal integer in 1..65535)"
 fi
+PAC_URL_EXPLICIT=0
 if [[ -z "$PAC_URL" ]]; then
   PAC_URL="http://127.0.0.1:${PAC_PORT}/pac"
+else
+  PAC_URL_EXPLICIT=1
 fi
 
 if ! command -v python3 >/dev/null 2>&1; then
@@ -224,9 +241,12 @@ fi
 
 export AUDIT_CLIENT_MODE="$CLIENT_MODE"
 export AUDIT_FLCLASH_CORE_PLIST_PATH="$FLCLASH_CORE_PLIST_PATH"
+export AUDIT_DESKTOP_PATH="$DESKTOP_PATH"
+export AUDIT_FLCLASH_PAC_PLIST_PATH="$FLCLASH_PAC_PLIST_PATH"
 export AUDIT_PORT="$PORT"
 export AUDIT_PAC_PORT="$PAC_PORT"
 export AUDIT_PAC_URL="$PAC_URL"
+export AUDIT_PAC_URL_EXPLICIT="$PAC_URL_EXPLICIT"
 export AUDIT_PAC_FILE="$PAC_FILE"
 export AUDIT_JSON="$JSON_OUTPUT"
 export AUDIT_OFFLINE="$OFFLINE"
@@ -260,14 +280,20 @@ import subprocess
 import sys
 import unicodedata
 import urllib.parse
+from functools import lru_cache
+from xml.parsers.expat import ExpatError
 
 CLIENT_MODE = os.environ["AUDIT_CLIENT_MODE"]
 FLCLASH_CORE_PLIST_PATH = os.environ["AUDIT_FLCLASH_CORE_PLIST_PATH"]
+DESKTOP_PATH = os.environ["AUDIT_DESKTOP_PATH"]
+FLCLASH_PAC_PLIST_PATH = os.environ["AUDIT_FLCLASH_PAC_PLIST_PATH"]
 PORT = int(os.environ["AUDIT_PORT"])
 PORT_STR = str(PORT)
 PAC_PORT = int(os.environ["AUDIT_PAC_PORT"])
 PAC_PORT_STR = str(PAC_PORT)
 PAC_URL = os.environ["AUDIT_PAC_URL"]
+PAC_URL_EXPLICIT = os.environ["AUDIT_PAC_URL_EXPLICIT"] == "1"
+FLCLASH_PAC_LABEL = "local.claude-egress.pac"
 PAC_FILE = os.environ["AUDIT_PAC_FILE"]
 JSON_OUTPUT = os.environ["AUDIT_JSON"] == "1"
 OFFLINE = os.environ["AUDIT_OFFLINE"] == "1"
@@ -290,6 +316,7 @@ SENTRY_DIR = os.environ.get("AUDIT_SENTRY_DIR") or os.path.expanduser("~/Library
 DESKTOP_VERSION_RE = re.compile(r"[0-9]{1,10}(?:\.[0-9]{1,10}){0,3}")
 MAX_PRIVACY_FILE_BYTES = 4 * 1024 * 1024
 MAX_ASAR_TOC_BYTES = 16 * 1024 * 1024
+MAX_PAC_BYTES = 1024 * 1024
 WIDGET_ID = "com.anthropic.aibo.macOS.widget"
 WIDGET_EXECUTABLE = "AiboDirectWidgetExtension"
 
@@ -416,6 +443,33 @@ def detect_client():
     else:
         SELECTED_CLIENT = "unknown"
         SELECTED_CLIENT_REASON = "no_supported_client_found"
+
+
+def flclash_pac_artifact_exists():
+    try:
+        os.lstat(FLCLASH_PAC_PLIST_PATH)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass  # Select PAC so the unreadable artifact is reported.
+    return True
+
+
+@lru_cache(maxsize=1)
+def flclash_uses_pac():
+    if SELECTED_CLIENT != "flclash":
+        return False
+    if DESKTOP_PATH != "auto":
+        return DESKTOP_PATH == "pac"
+    if flclash_pac_artifact_exists():
+        return True
+    enabled, url = read_system_pac_settings() or (False, "")
+    return enabled and re.match(rf"https?://(?:127\.0\.0\.1|localhost):{PAC_PORT}(?:[/?#]|$)", url, re.I) is not None
+
+
+def flclash_uses_tun():
+    """With a local PAC, Desktop needs the same PAC and LuLu checks as with Clash Party."""
+    return SELECTED_CLIENT == "flclash" and not flclash_uses_pac()
 
 
 def add_check(check_id, status, summary, details=None):
@@ -1191,7 +1245,7 @@ def check_hosts_file():
 def check_lulu_preferences():
     global resolved_active_rules_path, lulu_disabled_for_flclash
 
-    if SELECTED_CLIENT == "flclash":
+    if flclash_uses_tun():
         lulu_app = os.path.exists(os.path.join(APPS_DIR, "LuLu.app"))
         if not lulu_app and not os.path.exists(LULU_PLIST_PATH):
             add_check(
@@ -1581,7 +1635,7 @@ def directory_prefix_overlaps_protected_claude(dir_pattern, claude_code_prefixes
 
 def check_lulu_rules():
     rules_path = resolved_active_rules_path
-    if SELECTED_CLIENT == "flclash":
+    if flclash_uses_tun():
         if lulu_disabled_for_flclash:
             add_check(
                 "lulu_rules",
@@ -2036,8 +2090,204 @@ def validate_pac_content(pac_text):
     return len(issues) == 0, issues, details
 
 
+def evaluate_flclash_pac(pac_text, details):
+    node = shutil.which("node")
+    if not node:
+        return "unverified", "Node.js is required to verify PAC routing"
+    # No PAC helpers from the host are needed by the bundled template. Run each
+    # check inside the bounded context, without exposing Node APIs to the PAC.
+    hosts = ["api.anthropic.com", *PROTECTED_DOMAINS]
+    hosts.extend(d for d in RECOMMENDED_PAC_DOMAINS if d not in details["missingRecommendedDomains"])
+    probes = {host: f"PROXY 127.0.0.1:{PORT}" for host in hosts}
+    probes.update({"localhost": "DIRECT", "127.0.0.1": "DIRECT", "10.0.0.1": "DIRECT"})
+    checks = " && ".join(
+        f"FindProxyForURL({json.dumps('https://' + host + '/')}, {json.dumps(host)}) === {json.dumps(route)}"
+        for host, route in probes.items()
+    )
+    runner = r"""
+const vm = require('node:vm');
+const context = vm.createContext(Object.create(null), {
+  codeGeneration: { strings: false, wasm: false },
+  microtaskMode: 'afterEvaluate',
+});
+const opts = { timeout: 500 };
+
+function validPublicRoute(route) {
+  if (typeof route !== 'string' || !route.trim()) return false;
+  const [dedicatedPort, pacPort] = process.argv.slice(2).map(Number);
+  return route.trim().replace(/;$/, '').split(';').every(directive => {
+    const value = directive.trim();
+    if (value === 'DIRECT') return true;
+    const proxy = /^(?:PROXY|SOCKS5)\s+(?:127\.0\.0\.1|localhost|\[::1\]):([1-9][0-9]{0,4})$/i.exec(value);
+    if (!proxy) return false;
+    const port = Number(proxy[1]);
+    return port <= 65535 && port !== dedicatedPort && port !== pacPort;
+  });
+}
+
+try {
+  vm.runInContext(require('node:fs').readFileSync(0, 'utf8'), context, opts);
+  const protectedAndLocal = vm.runInContext(process.argv[1], context, opts) === true;
+  const publicRoute = vm.runInContext('FindProxyForURL("https://example.com/", "example.com")', context, opts);
+  process.exitCode = protectedAndLocal && validPublicRoute(publicRoute) ? 0 : 2;
+} catch {
+  process.exitCode = 1;
+}
+"""
+    try:
+        proc = subprocess.run(
+            [node, "-e", runner, checks, str(PORT), str(PAC_PORT)], input=pac_text, text=True,
+            capture_output=True, timeout=3,
+            env={k: v for k, v in os.environ.items() if k not in ("NODE_OPTIONS", "NODE_PATH")},
+        )
+    except OSError:
+        return "unverified", "Node.js could not be executed"
+    except subprocess.TimeoutExpired:
+        return "fail", "PAC JavaScript evaluation timed out"
+    details["pacSyntaxEvaluated"] = True
+    details["pacRoutesMatch"] = proc.returncode == 0
+    if proc.returncode == 1:
+        return "fail", "PAC JavaScript could not be parsed or executed"
+    if proc.returncode != 0:
+        return "fail", "PAC routing does not match the protected proxy, local DIRECT, or allowed public routes"
+    return "pass", ""
+
+
+def check_flclash_pac_agent(details):
+    """Validate the managed artifact and, when possible, its loaded job."""
+    details["managedPacPlistValid"] = False
+    details["pacLaunchAgentChecked"] = False
+    if not flclash_pac_artifact_exists():
+        return "fail", "managed PAC LaunchAgent plist is missing"
+    try:
+        data = plistlib.loads(read_privacy_file(FLCLASH_PAC_PLIST_PATH))
+    except (OSError, ValueError, TypeError, OverflowError, ExpatError, plistlib.InvalidFileException):
+        return "fail", "managed PAC LaunchAgent plist is unreadable, malformed, or unsafe"
+    expected = ["/usr/bin/python3", os.path.expanduser("~/.config/claude-egress/pac_server.py")]
+    if (not isinstance(data, dict) or data.get("Label") != FLCLASH_PAC_LABEL
+            or "Program" in data or data.get("ProgramArguments") != expected):
+        return "fail", "managed PAC LaunchAgent plist has the wrong label or program"
+    details["managedPacPlistValid"] = True
+    if OFFLINE:
+        return "pass", ""
+
+    launchctl = os.environ.get("AUDIT_LAUNCHCTL_CMD") or shutil.which("launchctl")
+    domain = f"gui/{os.getuid()}"
+    try:
+        if launchctl:
+            proc = subprocess.run([launchctl, "print", f"{domain}/{FLCLASH_PAC_LABEL}"],
+                                  capture_output=True, text=True, timeout=4)
+            if proc.returncode == 0:
+                path = re.search(r"^\s*path = (.+)$", proc.stdout, re.M)
+                state = re.search(r"^\s*state = (.+)$", proc.stdout, re.M)
+                program = re.search(r"^\s*program = (.+)$", proc.stdout, re.M)
+                if path and state:
+                    details["pacLaunchAgentChecked"] = True
+                    if (path[1] != FLCLASH_PAC_PLIST_PATH or state[1] != "running"
+                            or (program and program[1] != expected[0])
+                            or not re.search(r"^\s*pid = [1-9][0-9]*$", proc.stdout, re.M)):
+                        return "fail", "managed PAC LaunchAgent is stopped or does not match the installed plist"
+                    return "pass", ""
+            elif proc.returncode == 113:
+                gui = subprocess.run([launchctl, "print", domain], capture_output=True, text=True, timeout=4)
+                if gui.returncode == 0 and gui.stdout.strip():
+                    details["pacLaunchAgentChecked"] = True
+                    return "fail", "managed PAC LaunchAgent is not loaded"
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        pass
+    return "unverified", "could not inspect the managed PAC LaunchAgent in the current GUI domain"
+
+
+def system_pac_settings(output):
+    lines = output.strip().splitlines()
+    if len(lines) < 2 or lines[0].strip() != "<dictionary> {" or lines[-1].strip() != "}":
+        return None
+    depth = 0
+    values = {}
+    for line in lines[1:-1]:
+        line = line.strip()
+        if line == "}":
+            depth -= 1
+            if depth < 0:
+                return None
+            continue
+        match = re.fullmatch(r"([^:]+) :\s*(.*)", line)
+        if not match:
+            return None
+        key, value = (x.strip() for x in match.groups())
+        if depth == 0 and key in ("ProxyAutoConfigEnable", "ProxyAutoConfigURLString"):
+            if key in values:
+                return None
+            values[key] = value
+        if value in ("<dictionary> {", "<array> {"):
+            depth += 1
+    enabled = values.get("ProxyAutoConfigEnable", "0")
+    url = values.get("ProxyAutoConfigURLString", "")
+    if depth or enabled not in ("0", "1") or (enabled == "1" and not url):
+        return None
+    return enabled == "1", url
+
+
+@lru_cache(maxsize=1)
+def read_system_pac_settings():
+    if not SCUTIL_CMD:
+        return None
+    try:
+        proc = subprocess.run([SCUTIL_CMD, "--proxy"], capture_output=True, text=True, timeout=6)
+        return system_pac_settings(proc.stdout) if proc.returncode == 0 else None
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return None
+
+
+def decode_pac(body, details):
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        details["pacError"] = "invalid_utf8"
+        return None
+    if "\0" in text:
+        details["pacError"] = "binary_pac"
+        return None
+    return text
+
+
+def fetch_pac(url, details):
+    details["pacFetched"] = False
+    cmd = [CURL_CMD, "-q", "--silent", "--noproxy", "*", "--max-time", "4",
+           "--max-filesize", str(MAX_PAC_BYTES), "--write-out", "\n%{http_code}", "--", url]
+    # Also bound our read when curl cannot determine the response length in advance.
+    output_limit = MAX_PAC_BYTES + len(b"\n200")
+    try:
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+            try:
+                output = proc.stdout.read(output_limit + 1)
+                if len(output) > output_limit:
+                    proc.kill()
+                    return None, "local PAC exceeds the size limit"
+                rc = proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                return None, "timed out fetching the local PAC"
+    except OSError:
+        return None, "could not run curl to fetch the local PAC"
+
+    body, _, http_status = output.rpartition(b"\n")
+    details["fetchReturnCode"] = rc
+    if len(http_status) == 3 and http_status.isdigit():
+        details["fetchHttpStatus"] = int(http_status)
+    if rc == 63:
+        return None, "local PAC exceeds the size limit"
+    if rc != 0 or http_status != b"200" or not body.strip():
+        return None, f"unable to fetch local PAC (curl exit {rc}, HTTP {details.get('fetchHttpStatus', 0)})"
+    pac_text = decode_pac(body, details)
+    if pac_text is None:
+        return None, "local PAC response is not valid UTF-8 text"
+    details["pacFetched"] = True
+    return pac_text, ""
+
+
 def check_pac():
-    if SELECTED_CLIENT == "flclash":
+    if flclash_uses_tun():
         add_check(
             "pac",
             "skip",
@@ -2045,14 +2295,28 @@ def check_pac():
             {"client": "flclash", "mode": "skipped_for_flclash"},
         )
         return
+    flclash = flclash_uses_pac()
+    details = {"systemPacChecked": False, "pacSyntaxEvaluated": False} if flclash else {}
+    unverified = []
+    # An explicit custom URL or port can be used with a self-managed PAC.
+    managed = flclash and (flclash_pac_artifact_exists() or (not PAC_URL_EXPLICIT and PAC_PORT == 10000))
+    if flclash:
+        details["managedPacExpected"] = managed
+    if managed:
+        status, summary = check_flclash_pac_agent(details)
+        if status == "fail":
+            add_check("pac", status, summary, details)
+            return
+        if status == "unverified":
+            unverified.append(summary)
     if PAC_FILE:
         if not os.path.exists(PAC_FILE):
             add_check("pac", "fail", "Specified PAC file not found", {"mode": "file", "exists": False})
             return
         try:
-            with open(PAC_FILE, "r", encoding="utf-8") as fh:
-                pac_text = fh.read()
-        except (OSError, UnicodeDecodeError) as exc:
+            with open(PAC_FILE, "rb") as fh:
+                pac_bytes = fh.read(MAX_PAC_BYTES + 1)
+        except OSError as exc:
             add_check(
                 "pac",
                 "fail",
@@ -2060,10 +2324,28 @@ def check_pac():
                 {"mode": "file", "exists": True, "readable": False},
             )
             return
-        ok, issues, details = validate_pac_content(pac_text)
         details["mode"] = "file"
+        if len(pac_bytes) > MAX_PAC_BYTES:
+            add_check("pac", "fail", "Specified PAC file exceeds the size limit", details)
+            return
+        pac_text = decode_pac(pac_bytes, details)
+        if pac_text is None:
+            add_check("pac", "fail", "Specified PAC file is not valid UTF-8 text", details)
+            return
+        ok, issues, content_details = validate_pac_content(pac_text)
+        details.update(content_details)
+        if flclash and ok:
+            status, summary = evaluate_flclash_pac(pac_text, details)
+            if status == "fail":
+                ok = False
+                issues.append(summary)
+            elif status == "unverified":
+                unverified.append(summary)
+            unverified.append("a static file does not verify the active macOS PAC")
         if not ok:
             add_check("pac", "fail", "PAC validation failed: " + "; ".join(issues), details)
+        elif unverified:
+            add_check("pac", "unverified", "; ".join(unverified), details)
         elif details["missingRecommendedDomainsCount"] > 0:
             missing_list = ", ".join(details["missingRecommendedDomains"])
             add_check(
@@ -2082,76 +2364,59 @@ def check_pac():
         return
 
     if OFFLINE:
+        details["mode"] = "offline"
         add_check(
             "pac",
             "skip",
             "Skipped live PAC check in --offline mode (pass --pac-file to audit a local PAC file)",
-            {"mode": "offline"},
+            details,
         )
         return
 
     issues = []
-    details = {"mode": "live", "pacPort": PAC_PORT}
+    details.update({"mode": "live", "pacPort": PAC_PORT, "systemPacChecked": False})
+    fetch_url = PAC_URL
 
     # 1. Inspect macOS system PAC configuration via scutil --proxy when available.
-    if SCUTIL_CMD:
-        try:
-            sc_proc = subprocess.run(
-                [SCUTIL_CMD, "--proxy"],
-                capture_output=True,
-                text=True,
-                timeout=6,
-                check=False,
-            )
-            if sc_proc.returncode == 0:
-                kv = {}
-                for line in sc_proc.stdout.splitlines():
-                    if ":" in line:
-                        k, v = line.split(":", 1)
-                        kv[k.strip()] = v.strip()
-                pac_enabled = kv.get("ProxyAutoConfigEnable") == "1"
-                pac_url_matches = kv.get("ProxyAutoConfigURLString") == PAC_URL
-                details["systemPacChecked"] = True
-                details["systemPacEnabled"] = pac_enabled
-                details["systemPacUrlMatches"] = pac_url_matches
-                if not pac_enabled:
-                    issues.append("macOS system PAC is not enabled (ProxyAutoConfigEnable != 1)")
-                if not pac_url_matches:
-                    issues.append(f"macOS system PAC URL does not match http://127.0.0.1:{PAC_PORT}/pac")
-            else:
-                details["systemPacChecked"] = False
-        except (OSError, subprocess.TimeoutExpired):
-            details["systemPacChecked"] = False
-    else:
-        details["systemPacChecked"] = False
+    settings = read_system_pac_settings()
+    if settings is not None:
+        pac_enabled, system_url = settings
+        pac_url_matches = system_url == PAC_URL
+        if flclash and not PAC_URL_EXPLICIT:
+            alias = re.fullmatch(rf"http://(?:127\.0\.0\.1|localhost):{PAC_PORT}(/(?:pac|claude\.pac))",
+                                 system_url, re.I)
+            pac_url_matches = alias is not None
+            if alias:
+                fetch_url = f"http://127.0.0.1:{PAC_PORT}{alias[1]}"
+        details["systemPacChecked"] = True
+        details["systemPacEnabled"] = pac_enabled
+        details["systemPacUrlMatches"] = pac_url_matches
+        if not pac_enabled:
+            issues.append("macOS system PAC is not enabled (ProxyAutoConfigEnable != 1)")
+        if not pac_url_matches:
+            issues.append(f"macOS system PAC URL does not match the expected PAC on port {PAC_PORT}")
+    elif flclash:
+        unverified.append("could not verify macOS automatic proxy settings")
 
     # 2. Fetch local PAC directly (--noproxy '*') and verify fail-closed content.
-    try:
-        pac_proc = subprocess.run(
-            [CURL_CMD, "-q", "--silent", "--show-error", "--noproxy", "*", "--max-time", "4", PAC_URL],
-            capture_output=True,
-            text=True,
-            timeout=8,
-            check=False,
-        )
-        if pac_proc.returncode != 0 or not pac_proc.stdout.strip():
-            details["pacFetched"] = False
-            details["fetchReturnCode"] = pac_proc.returncode
-            issues.append(f"unable to fetch local PAC from 127.0.0.1:{PAC_PORT} (curl exit {pac_proc.returncode})")
-        else:
-            details["pacFetched"] = True
-            _, content_issues, content_details = validate_pac_content(pac_proc.stdout)
-            details.update(content_details)
-            issues.extend(content_issues)
-    except FileNotFoundError:
-        details["pacFetched"] = False
-        issues.append("curl command not found while fetching PAC")
-    except subprocess.TimeoutExpired:
-        details["pacFetched"] = False
-        issues.append(f"timed out fetching local PAC from 127.0.0.1:{PAC_PORT}")
+    pac_text, fetch_issue = fetch_pac(fetch_url, details)
+    if fetch_issue:
+        issues.append(fetch_issue)
+    else:
+        _, content_issues, content_details = validate_pac_content(pac_text)
+        details.update(content_details)
+        issues.extend(content_issues)
+        if flclash:
+            status, summary = evaluate_flclash_pac(pac_text, details)
+            if status == "fail":
+                issues.append(summary)
+            elif status == "unverified":
+                unverified.append(summary)
 
     if issues:
         add_check("pac", "fail", "PAC audit failed: " + "; ".join(issues), details)
+    elif unverified:
+        add_check("pac", "unverified", "; ".join(unverified), details)
     elif details.get("missingRecommendedDomainsCount", 0) > 0:
         missing_list = ", ".join(details["missingRecommendedDomains"])
         add_check(
@@ -2215,7 +2480,7 @@ def check_claude_desktop_log():
         "errInvalidHandleCount": err_count,
     }
 
-    if SELECTED_CLIENT == "flclash":
+    if flclash_uses_tun():
         details["observationOnly"] = True
         add_check(
             "claude_desktop_log",
@@ -2804,11 +3069,18 @@ def check_live_probes():
 def check_flclash_runtime():
     if SELECTED_CLIENT != "flclash":
         return
+    details = {"client": "flclash", "requiresSudoCheck": True, "requiresManualFlClashCheck": True}
+    killswitch = "Run `sudo sh skills/claude-ip-shield/flclash/killswitch.sh status` to check pf"
+    if flclash_uses_pac():
+        details["desktopPath"] = "pac"
+        summary = "Confirm FlClash's own System Proxy switch is off, because it replaces the PAC setting. " + killswitch + " if you installed it (optional with LuLu)"
+    else:
+        summary = killswitch + ", and confirm FlClash is in rule mode with TUN enabled and flclash-relay.js attached to the active profile"
     add_check(
         "flclash_runtime",
         "unverified",
-        "Run `sudo sh skills/claude-ip-shield/flclash/killswitch.sh status` to check pf, and confirm FlClash is in rule mode with TUN enabled and flclash-relay.js attached to the active profile",
-        {"client": "flclash", "requiresSudoCheck": True, "requiresManualFlClashCheck": True},
+        summary,
+        details,
     )
 
 

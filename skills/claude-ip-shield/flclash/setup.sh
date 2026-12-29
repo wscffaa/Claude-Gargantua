@@ -1,6 +1,6 @@
 #!/bin/bash
 # FlClash Layer 1 setup: dedicated core, menu bar selector, separate browser, CLI proxy pinning.
-# Usage: setup.sh check|install|uninstall   (never needs sudo)
+# Usage: setup.sh check|install|uninstall|pac-install [FLCLASH_PORT]|pac-remove   (never needs sudo)
 # Contributed by @lucasmen9527.
 set -euo pipefail
 
@@ -12,6 +12,8 @@ agents="$HOME/Library/LaunchAgents"
 settings="$HOME/.claude/settings.json"
 core=local.claude-egress.core
 menu=local.claude-egress.menu
+pac=local.claude-egress.pac
+pac_url=http://127.0.0.1:10000/pac
 core_port=17896
 core_host=127.0.0.1
 core_listener=claude-only
@@ -130,7 +132,10 @@ PY
 # Refuse to replace or remove a LaunchAgent plist that this installer did not write.
 check_plist_safe() {
   local expected=(mihomo -d "$dir" -f "$config")
-  [[ "$1" == "$core" ]] || expected=("$apps/Claude Route.app/Contents/MacOS/ClaudeRoute" --socket "$dir/$core_socket")
+  case "$1" in
+    "$menu") expected=("$apps/Claude Route.app/Contents/MacOS/ClaudeRoute" --socket "$dir/$core_socket") ;;
+    "$pac") expected=(/usr/bin/python3 "$dir/pac_server.py") ;;
+  esac
   /usr/bin/python3 - "$agents/$1.plist" "$1" "${expected[@]}" <<'PY'
 import os, plistlib, stat, sys
 
@@ -300,17 +305,22 @@ check() {
   return $ok
 }
 
-# plist LABEL KEEPALIVE LOG PROGRAM ARGS...: staged in the same directory, then renamed into place.
-plist() {
-  local staged
-  staged="$(mktemp "$agents/.$1.plist.XXXXXX")"
-  if ! /usr/bin/python3 - "$@" > "$staged" <<'PY' || ! mv -f "$staged" "$agents/$1.plist"; then
+# write_plist LABEL KEEPALIVE LOG PROGRAM ARGS...
+write_plist() {
+  /usr/bin/python3 - "$@" <<'PY'
 import plistlib, sys
 label, keep, log, *program = sys.argv[1:]
 sys.stdout.buffer.write(plistlib.dumps({
     "Label": label, "ProgramArguments": program, "RunAtLoad": True, "KeepAlive": keep == "yes",
     "StandardOutPath": log, "StandardErrorPath": log}))
 PY
+}
+
+# plist LABEL KEEPALIVE LOG PROGRAM ARGS...: staged in the same directory, then renamed into place.
+plist() {
+  local staged
+  staged="$(mktemp "$agents/.$1.plist.XXXXXX")"
+  if ! write_plist "$@" > "$staged" || ! mv -f "$staged" "$agents/$1.plist"; then
     rm -f "$staged"
     die "could not write $agents/$1.plist"
   fi
@@ -630,16 +640,241 @@ install() {
 
 Three steps are left for you:
 1. Click the shield in the menu bar and pick a route. REJECT means blocked, and a first install always starts there.
-2. In FlClash, add this override script, attach it to every profile, and use rule mode with TUN on:
-   $src/flclash-relay.js
-3. Turn on the firewall:
+2. Choose how Claude Desktop reaches the core:
+   TUN: in FlClash, add this override script, attach it to every profile, and use rule mode with TUN on:
+     $src/flclash-relay.js
+   PAC and LuLu: run  bash "$src/setup.sh" pac-install
+3. Turn on the pf firewall. It is required with TUN and optional with PAC and LuLu:
    sudo sh "$src/killswitch.sh" install
 Then restart Claude Code.
 NEXT
 }
 
-uninstall() {
+# Check both the effective settings and saved settings on every network service.
+pac_usage() {
+  LC_ALL=C /usr/bin/python3 - <<'PY'
+import re, shutil, subprocess
+
+LOCAL_PAC = re.compile(r"http://(?:127\.0\.0\.1|localhost):10000/(?:pac|claude\.pac)(?:[?#].*)?", re.I)
+SERVICE_HEADER = "An asterisk (*) denotes that a network service is disabled."
+
+def query(*args):
+    try:
+        return subprocess.check_output(args, stderr=subprocess.DEVNULL, text=True, timeout=6)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return ""
+
+def effective_state():
+    lines = query("scutil", "--proxy").strip().splitlines()
+    if len(lines) < 2 or lines[0].strip() != "<dictionary> {" or lines[-1].strip() != "}":
+        return "unknown"
+    unknown = False
+    # Scoped (including inactive) PAC settings must not be hidden by top-level values.
+    scopes = [{}]
+    for line in lines[1:-1]:
+        line = line.strip()
+        if line == "}" and len(scopes) > 1:
+            settings = scopes.pop()
+            unknown |= settings.get("ProxyAutoConfigEnable") == "1" and not settings.get("ProxyAutoConfigURLString")
+            continue
+        match = re.fullmatch(r"([^:]+) :\s*(.*)", line)
+        if not match:
+            unknown = True
+            continue
+        key, value = (x.strip() for x in match.groups())
+        if key == "ProxyAutoConfigURLString" and LOCAL_PAC.fullmatch(value):
+            return "in_use"
+        if key in ("ProxyAutoConfigURLString", "ProxyAutoConfigEnable"):
+            unknown |= key in scopes[-1] or (key == "ProxyAutoConfigEnable" and value not in ("0", "1"))
+            scopes[-1][key] = value
+        if value in ("<dictionary> {", "<array> {"):
+            scopes.append({})
+    if unknown or len(scopes) != 1 or (scopes[0].get("ProxyAutoConfigEnable") == "1" and not scopes[0].get("ProxyAutoConfigURLString")):
+        return "unknown"
+    return "unused"
+
+def saved_state():
+    networksetup = shutil.which("networksetup")
+    if not networksetup:
+        return "unknown"
+    lines = query(networksetup, "-listallnetworkservices").strip().splitlines()
+    if not lines or lines[0].strip() != SERVICE_HEADER:
+        return "unknown"
+    unknown = False
+    for line in lines[1:]:
+        name = line.strip()
+        if name.startswith("*"):
+            name = name[1:].lstrip()
+        if not name:
+            continue
+        settings = query(networksetup, "-getautoproxyurl", name)
+        enabled = re.findall(r"^Enabled:[ \t]*(Yes|No)[ \t]*$", settings, re.M)
+        urls = re.findall(r"^URL:[ \t]*([^\n]*)$", settings, re.M)
+        if enabled == ["Yes"] and len(urls) == 1 and LOCAL_PAC.fullmatch(urls[0].strip()):
+            return "in_use"
+        if len(enabled) != 1 or len(urls) != 1 or (enabled == ["Yes"] and urls[0].strip() in ("", "(null)")):
+            unknown = True
+    return "unknown" if unknown else "unused"
+
+states = (effective_state(), saved_state())
+print("in_use" if "in_use" in states else "unknown" if "unknown" in states else "unused")
+PY
+}
+
+require_pac_unused() {
+  case "$(pac_usage)" in
+    unused) ;;
+    in_use) die "macOS still uses the local PAC. Quit the Claude apps and change the automatic proxy setting on every configured network service first" ;;
+    *) die "could not verify macOS automatic proxy settings; keeping the PAC and core installed" ;;
+  esac
+}
+
+pac_ready() { curl -q -sf --noproxy '*' --max-time 2 "$pac_url" 2>/dev/null | cmp -s - "$dir/claude.pac"; }
+
+pac_replace() {
+  # Replace the destination itself. mv can follow a symlink to a directory.
+  /usr/bin/python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$1" "$2"
+}
+
+finish_pac_operation() {
+  local rc="$1"
+  trap - EXIT
+  trap '' HUP INT TERM
+  if [[ "$#" -eq 2 ]]; then "$2" "$rc" || rc=1; fi
+  rmdir "$dir/.pac.lock" || rc=1
+  exit "$rc"
+}
+
+acquire_pac_lock() {
+  local path interrupted=0
+  for path in "$HOME/.config" "$dir"; do
+    [[ ! -L "$path" && ( ! -e "$path" || -d "$path" ) ]] || die "$path is a symlink or not a directory"
+  done
+  umask 077
+  mkdir -p "$dir"
+  # Defer signals until the lock attempt has completed and cleanup is registered.
+  trap 'interrupted=1' HUP INT TERM
+  if ! (trap '' HUP INT TERM; mkdir "$dir/.pac.lock" 2>/dev/null); then
+    if [[ -e "$dir/.pac.lock" || -L "$dir/.pac.lock" ]]; then
+      die "another PAC setup operation is already in progress"
+    fi
+    die "could not acquire the PAC setup lock in $dir"
+  fi
+  trap "finish_pac_operation \$? ${1-}" EXIT
+  trap 'exit 1' HUP INT TERM
+  if [[ "$interrupted" -eq 1 ]]; then exit 1; fi
+}
+
+# Run in a subshell so PAC rollback traps are scoped to this transaction.
+pac_install() (
+  local i path state_stage="" agent_stage="" was_loaded=0 stopping=0 swapping=0 bootstrapping=0
+  local port="${1-7890}"
+  local targets=("$dir/pac_server.py" "$dir/claude.pac" "$agents/$pac.plist")
+  local backups=() staged=()
+  [[ "$#" -le 1 ]] || die "usage: $0 pac-install [FLCLASH_PORT]"
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 && "$port" -ne "$core_port" && "$port" -ne 10000 ]] \
+    || die "FlClash's mixed port must be a decimal integer in 1..65535, excluding $core_port and 10000"
+  finish_pac_install() {
+    local rc="$1" restore_ok=1 i
+    if [[ "$rc" -ne 0 && "$stopping" -eq 1 ]]; then
+      if [[ "$bootstrapping" -eq 1 ]]; then
+        stop "$pac" || restore_ok=0
+      fi
+      if [[ "$swapping" -eq 1 ]]; then
+        for i in 0 1 2; do
+          if [[ -L "${targets[i]}" || ( -e "${targets[i]}" && ! -f "${targets[i]}" ) ]]; then
+            restore_ok=0
+          elif [[ -f "${backups[i]}" ]]; then
+            pac_replace "${backups[i]}" "${targets[i]}" || restore_ok=0
+          else
+            rm -f "${targets[i]}" || restore_ok=0
+          fi
+        done
+      fi
+      if [[ "$restore_ok" -eq 1 && "$was_loaded" -eq 1 ]]; then
+        case "$(service_state "$pac")" in
+          absent) launchctl bootstrap "$domain" "$agents/$pac.plist" || restore_ok=0 ;;
+          unknown) restore_ok=0 ;;
+        esac
+        loaded "$pac" && wait_for 20 pac_ready || restore_ok=0
+      fi
+      if [[ "$restore_ok" -eq 0 ]]; then
+        printf 'STOP: PAC rollback incomplete; remaining snapshots preserved in %s and %s\n' "$state_stage" "$agent_stage" >&2
+        return 1
+      fi
+      printf 'PAC rollback restored the previous files and service state.\n' >&2
+    elif [[ "$rc" -ne 0 ]]; then
+      printf 'PAC installation stopped before replacing any files or services.\n' >&2
+    fi
+    if [[ -n "$state_stage" ]]; then rm -rf "$state_stage" || rc=1; fi
+    if [[ -n "$agent_stage" ]]; then rm -rf "$agent_stage" || rc=1; fi
+    return "$rc"
+  }
+
+  acquire_pac_lock finish_pac_install
+  for path in "$HOME/Library" "$agents"; do
+    [[ ! -L "$path" && ( ! -e "$path" || -d "$path" ) ]] || die "$path is a symlink or not a directory"
+  done
+  for path in "${targets[@]}" "$dir/pac.log"; do
+    [[ ! -L "$path" && ( ! -e "$path" || -f "$path" ) ]] || die "$path is a symlink or not a regular file"
+  done
+  core_ready || die "the dedicated core is not running; run '$0 install' first"
+  check_plist_safe "$pac"
+  case "$(service_state "$pac")" in
+    unknown) die "failed to query service $pac; keeping installed files" ;;
+    loaded)
+      [[ -f "$agents/$pac.plist" ]] || die "$pac is loaded but its plist is missing; cannot restore the previous service"
+      was_loaded=1 ;;
+  esac
+
+  mkdir -p "$agents"
+  state_stage="$(mktemp -d "$dir/.pac-install.XXXXXX")"
+  agent_stage="$(mktemp -d "$agents/.pac-install.XXXXXX")"
+  backups=("$state_stage/old-server" "$state_stage/old-pac" "$agent_stage/old-plist")
+  staged=("$state_stage/pac_server.py" "$state_stage/claude.pac" "$agent_stage/$pac.plist")
+  cp "$src/pac_server.py" "${staged[0]}"
+  sed "s/%mixed-port%/$port/" "$src/../templates/clash-party.pac" > "${staged[1]}"
+  write_plist "$pac" yes "$dir/pac.log" /usr/bin/python3 "$dir/pac_server.py" > "${staged[2]}"
+  for i in 0 1 2; do
+    if [[ -f "${targets[i]}" ]]; then cp -p "${targets[i]}" "${backups[i]}"; fi
+  done
+
+  stopping=1
+  if [[ "$was_loaded" -eq 1 ]]; then stop "$pac" || die "$pac did not unload in time"; fi
+  if nc -z 127.0.0.1 10000 2>/dev/null; then die "another program already listens on 127.0.0.1:10000"; fi
+  swapping=1
+  for i in 0 1 2; do pac_replace "${staged[i]}" "${targets[i]}"; done
+  bootstrapping=1
+  launchctl bootstrap "$domain" "$agents/$pac.plist" || die "could not bootstrap $pac"
+  wait_for 20 pac_ready || die "$pac_url does not answer; see $dir/pac.log"
+  cat <<NEXT
+The PAC file is served at $pac_url. Other public hosts use FlClash's mixed port $port with DIRECT fallback.
+Left for you, in this order:
+1. Add the LuLu rules from $src/../templates/lulu-rules.template.json.
+2. Turn off System Proxy in FlClash. It would replace the PAC setting.
+3. Note your current setting, then switch each network service you use:
+   networksetup -getautoproxyurl Wi-Fi
+   networksetup -setautoproxyurl Wi-Fi $pac_url
+4. Restart Claude Desktop.
+NEXT
+  exit 0
+)
+
+pac_remove() (
+  acquire_pac_lock
+  # Without its PAC file, macOS connects directly.
+  require_pac_unused
+  check_plist_safe "$pac"
+  stop "$pac" || die "$pac did not unload in time; keeping installed files"
+  rm -f "$agents/$pac.plist" "$dir/pac_server.py" "$dir/claude.pac" "$dir/pac.log"
+  say "Removed the PAC service"
+)
+
+uninstall() (
   local label name old_pid rc=0
+  acquire_pac_lock
+  require_pac_unused
+  [[ ! -e "$agents/$pac.plist" && ! -L "$agents/$pac.plist" ]] || die "the PAC service is still installed; run '$0 pac-remove' first"
   for label in "$menu" "$core"; do
     check_plist_safe "$label"
     [[ "$(service_state "$label")" != unknown ]] || die "failed to query $label; keeping installed files"
@@ -670,9 +905,11 @@ Claude Code stays pinned to port 17896. To undo that, remove the 6 proxy keys fr
 Still to do by hand: detach the FlClash script, and run
    sudo sh "$src/killswitch.sh" remove
 NEXT
-}
+)
 
 case "${1:-}" in
   check | install | uninstall) "$1" ;;
-  *) say "Usage: $0 check|install|uninstall" >&2; exit 2 ;;
+  pac-install) shift; pac_install "$@" ;;
+  pac-remove) pac_remove ;;
+  *) say "Usage: $0 check|install|uninstall|pac-install [FLCLASH_PORT]|pac-remove" >&2; exit 2 ;;
 esac
