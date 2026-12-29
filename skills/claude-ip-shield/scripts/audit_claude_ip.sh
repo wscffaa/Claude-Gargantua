@@ -52,7 +52,7 @@ Options:
   --offline              Skip live curl network probes and live PAC fetch
   --client <mode>        Layer 1 client mode: auto|clash-party|flclash (default: auto)
   --desktop-path <path>  How Claude Desktop reaches the port with FlClash: auto|tun|pac (default: auto,
-                         which means pac if ~/Library/LaunchAgents/local.claude-egress.pac.plist exists)
+                         which selects pac if the managed plist exists or macOS uses the local PAC port)
   --port <port>          Dedicated localhost proxy port (default: 17896, decimal 1..65535)
   --pac-port <port>      Local PAC port (default: 10000, decimal 1..65535)
   --pac-url <url>        Local PAC URL override (default: http://127.0.0.1:<pac-port>/pac)
@@ -280,6 +280,7 @@ import subprocess
 import sys
 import unicodedata
 import urllib.parse
+from functools import lru_cache
 from xml.parsers.expat import ExpatError
 
 CLIENT_MODE = os.environ["AUDIT_CLIENT_MODE"]
@@ -315,6 +316,7 @@ SENTRY_DIR = os.environ.get("AUDIT_SENTRY_DIR") or os.path.expanduser("~/Library
 DESKTOP_VERSION_RE = re.compile(r"[0-9]{1,10}(?:\.[0-9]{1,10}){0,3}")
 MAX_PRIVACY_FILE_BYTES = 4 * 1024 * 1024
 MAX_ASAR_TOC_BYTES = 16 * 1024 * 1024
+MAX_PAC_BYTES = 1024 * 1024
 WIDGET_ID = "com.anthropic.aibo.macOS.widget"
 WIDGET_EXECUTABLE = "AiboDirectWidgetExtension"
 
@@ -453,10 +455,16 @@ def flclash_pac_artifact_exists():
     return True
 
 
+@lru_cache(maxsize=1)
 def flclash_uses_pac():
     if SELECTED_CLIENT != "flclash":
         return False
-    return DESKTOP_PATH == "pac" or (DESKTOP_PATH == "auto" and flclash_pac_artifact_exists())
+    if DESKTOP_PATH != "auto":
+        return DESKTOP_PATH == "pac"
+    if flclash_pac_artifact_exists():
+        return True
+    enabled, url = read_system_pac_settings() or (False, "")
+    return enabled and re.match(rf"https?://(?:127\.0\.0\.1|localhost):{PAC_PORT}(?:[/?#]|$)", url, re.I) is not None
 
 
 def flclash_uses_tun():
@@ -2220,6 +2228,64 @@ def system_pac_settings(output):
     return enabled == "1", url
 
 
+@lru_cache(maxsize=1)
+def read_system_pac_settings():
+    if not SCUTIL_CMD:
+        return None
+    try:
+        proc = subprocess.run([SCUTIL_CMD, "--proxy"], capture_output=True, text=True, timeout=6)
+        return system_pac_settings(proc.stdout) if proc.returncode == 0 else None
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return None
+
+
+def decode_pac(body, details):
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        details["pacError"] = "invalid_utf8"
+        return None
+    if "\0" in text:
+        details["pacError"] = "binary_pac"
+        return None
+    return text
+
+
+def fetch_pac(url, details):
+    details["pacFetched"] = False
+    cmd = [CURL_CMD, "-q", "--silent", "--noproxy", "*", "--max-time", "4",
+           "--max-filesize", str(MAX_PAC_BYTES), "--write-out", "\n%{http_code}", "--", url]
+    # Also bound our read when curl cannot determine the response length in advance.
+    output_limit = MAX_PAC_BYTES + len(b"\n200")
+    try:
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+            try:
+                output = proc.stdout.read(output_limit + 1)
+                if len(output) > output_limit:
+                    proc.kill()
+                    return None, "local PAC exceeds the size limit"
+                rc = proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                return None, "timed out fetching the local PAC"
+    except OSError:
+        return None, "could not run curl to fetch the local PAC"
+
+    body, _, http_status = output.rpartition(b"\n")
+    details["fetchReturnCode"] = rc
+    if len(http_status) == 3 and http_status.isdigit():
+        details["fetchHttpStatus"] = int(http_status)
+    if rc == 63:
+        return None, "local PAC exceeds the size limit"
+    if rc != 0 or http_status != b"200" or not body.strip():
+        return None, f"unable to fetch local PAC (curl exit {rc}, HTTP {details.get('fetchHttpStatus', 0)})"
+    pac_text = decode_pac(body, details)
+    if pac_text is None:
+        return None, "local PAC response is not valid UTF-8 text"
+    details["pacFetched"] = True
+    return pac_text, ""
+
+
 def check_pac():
     if flclash_uses_tun():
         add_check(
@@ -2248,9 +2314,9 @@ def check_pac():
             add_check("pac", "fail", "Specified PAC file not found", {"mode": "file", "exists": False})
             return
         try:
-            with open(PAC_FILE, "r", encoding="utf-8") as fh:
-                pac_text = fh.read()
-        except (OSError, UnicodeDecodeError) as exc:
+            with open(PAC_FILE, "rb") as fh:
+                pac_bytes = fh.read(MAX_PAC_BYTES + 1)
+        except OSError as exc:
             add_check(
                 "pac",
                 "fail",
@@ -2258,9 +2324,16 @@ def check_pac():
                 {"mode": "file", "exists": True, "readable": False},
             )
             return
+        details["mode"] = "file"
+        if len(pac_bytes) > MAX_PAC_BYTES:
+            add_check("pac", "fail", "Specified PAC file exceeds the size limit", details)
+            return
+        pac_text = decode_pac(pac_bytes, details)
+        if pac_text is None:
+            add_check("pac", "fail", "Specified PAC file is not valid UTF-8 text", details)
+            return
         ok, issues, content_details = validate_pac_content(pac_text)
         details.update(content_details)
-        details["mode"] = "file"
         if flclash and ok:
             status, summary = evaluate_flclash_pac(pac_text, details)
             if status == "fail":
@@ -2305,67 +2378,40 @@ def check_pac():
     fetch_url = PAC_URL
 
     # 1. Inspect macOS system PAC configuration via scutil --proxy when available.
-    if SCUTIL_CMD:
-        try:
-            sc_proc = subprocess.run(
-                [SCUTIL_CMD, "--proxy"],
-                capture_output=True,
-                text=True,
-                timeout=6,
-                check=False,
-            )
-            settings = system_pac_settings(sc_proc.stdout) if sc_proc.returncode == 0 else None
-            if settings is not None:
-                pac_enabled, system_url = settings
-                pac_url_matches = system_url == PAC_URL
-                if flclash and not PAC_URL_EXPLICIT:
-                    alias = re.fullmatch(rf"http://(?:127\.0\.0\.1|localhost):{PAC_PORT}(/(?:pac|claude\.pac))",
-                                         system_url, re.I)
-                    pac_url_matches = alias is not None
-                    if alias:
-                        fetch_url = f"http://127.0.0.1:{PAC_PORT}{alias[1]}"
-                details["systemPacChecked"] = True
-                details["systemPacEnabled"] = pac_enabled
-                details["systemPacUrlMatches"] = pac_url_matches
-                if not pac_enabled:
-                    issues.append("macOS system PAC is not enabled (ProxyAutoConfigEnable != 1)")
-                if not pac_url_matches:
-                    issues.append(f"macOS system PAC URL does not match the expected PAC on port {PAC_PORT}")
-        except (OSError, UnicodeError, subprocess.TimeoutExpired):
-            pass
-    if flclash and not details["systemPacChecked"]:
+    settings = read_system_pac_settings()
+    if settings is not None:
+        pac_enabled, system_url = settings
+        pac_url_matches = system_url == PAC_URL
+        if flclash and not PAC_URL_EXPLICIT:
+            alias = re.fullmatch(rf"http://(?:127\.0\.0\.1|localhost):{PAC_PORT}(/(?:pac|claude\.pac))",
+                                 system_url, re.I)
+            pac_url_matches = alias is not None
+            if alias:
+                fetch_url = f"http://127.0.0.1:{PAC_PORT}{alias[1]}"
+        details["systemPacChecked"] = True
+        details["systemPacEnabled"] = pac_enabled
+        details["systemPacUrlMatches"] = pac_url_matches
+        if not pac_enabled:
+            issues.append("macOS system PAC is not enabled (ProxyAutoConfigEnable != 1)")
+        if not pac_url_matches:
+            issues.append(f"macOS system PAC URL does not match the expected PAC on port {PAC_PORT}")
+    elif flclash:
         unverified.append("could not verify macOS automatic proxy settings")
 
     # 2. Fetch local PAC directly (--noproxy '*') and verify fail-closed content.
-    try:
-        pac_proc = subprocess.run(
-            [CURL_CMD, "-q", "--silent", "--show-error", "--noproxy", "*", "--max-time", "4", fetch_url],
-            capture_output=True,
-            text=True,
-            timeout=8,
-            check=False,
-        )
-        if pac_proc.returncode != 0 or not pac_proc.stdout.strip():
-            details["pacFetched"] = False
-            details["fetchReturnCode"] = pac_proc.returncode
-            issues.append(f"unable to fetch local PAC from 127.0.0.1:{PAC_PORT} (curl exit {pac_proc.returncode})")
-        else:
-            details["pacFetched"] = True
-            _, content_issues, content_details = validate_pac_content(pac_proc.stdout)
-            details.update(content_details)
-            issues.extend(content_issues)
-            if flclash:
-                status, summary = evaluate_flclash_pac(pac_proc.stdout, details)
-                if status == "fail":
-                    issues.append(summary)
-                elif status == "unverified":
-                    unverified.append(summary)
-    except FileNotFoundError:
-        details["pacFetched"] = False
-        issues.append("curl command not found while fetching PAC")
-    except subprocess.TimeoutExpired:
-        details["pacFetched"] = False
-        issues.append(f"timed out fetching local PAC from 127.0.0.1:{PAC_PORT}")
+    pac_text, fetch_issue = fetch_pac(fetch_url, details)
+    if fetch_issue:
+        issues.append(fetch_issue)
+    else:
+        _, content_issues, content_details = validate_pac_content(pac_text)
+        details.update(content_details)
+        issues.extend(content_issues)
+        if flclash:
+            status, summary = evaluate_flclash_pac(pac_text, details)
+            if status == "fail":
+                issues.append(summary)
+            elif status == "unverified":
+                unverified.append(summary)
 
     if issues:
         add_check("pac", "fail", "PAC audit failed: " + "; ".join(issues), details)

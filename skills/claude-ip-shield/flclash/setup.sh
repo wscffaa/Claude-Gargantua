@@ -694,9 +694,10 @@ def effective_state():
     return "unused"
 
 def saved_state():
-    if not shutil.which("networksetup"):
-        return "unused"
-    lines = query("networksetup", "-listallnetworkservices").strip().splitlines()
+    networksetup = shutil.which("networksetup")
+    if not networksetup:
+        return "unknown"
+    lines = query(networksetup, "-listallnetworkservices").strip().splitlines()
     if not lines or lines[0].strip() != SERVICE_HEADER:
         return "unknown"
     unknown = False
@@ -706,7 +707,7 @@ def saved_state():
             name = name[1:].lstrip()
         if not name:
             continue
-        settings = query("networksetup", "-getautoproxyurl", name)
+        settings = query(networksetup, "-getautoproxyurl", name)
         enabled = re.findall(r"^Enabled:[ \t]*(Yes|No)[ \t]*$", settings, re.M)
         urls = re.findall(r"^URL:[ \t]*([^\n]*)$", settings, re.M)
         if enabled == ["Yes"] and len(urls) == 1 and LOCAL_PAC.fullmatch(urls[0].strip()):
@@ -735,6 +736,35 @@ pac_replace() {
   /usr/bin/python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$1" "$2"
 }
 
+finish_pac_operation() {
+  local rc="$1"
+  trap - EXIT
+  trap '' HUP INT TERM
+  if [[ "$#" -eq 2 ]]; then "$2" "$rc" || rc=1; fi
+  rmdir "$dir/.pac.lock" || rc=1
+  exit "$rc"
+}
+
+acquire_pac_lock() {
+  local path interrupted=0
+  for path in "$HOME/.config" "$dir"; do
+    [[ ! -L "$path" && ( ! -e "$path" || -d "$path" ) ]] || die "$path is a symlink or not a directory"
+  done
+  umask 077
+  mkdir -p "$dir"
+  # Defer signals until the lock attempt has completed and cleanup is registered.
+  trap 'interrupted=1' HUP INT TERM
+  if ! (trap '' HUP INT TERM; mkdir "$dir/.pac.lock" 2>/dev/null); then
+    if [[ -e "$dir/.pac.lock" || -L "$dir/.pac.lock" ]]; then
+      die "another PAC setup operation is already in progress"
+    fi
+    die "could not acquire the PAC setup lock in $dir"
+  fi
+  trap "finish_pac_operation \$? ${1-}" EXIT
+  trap 'exit 1' HUP INT TERM
+  if [[ "$interrupted" -eq 1 ]]; then exit 1; fi
+}
+
 # Run in a subshell so PAC rollback traps are scoped to this transaction.
 pac_install() (
   local i path state_stage="" agent_stage="" was_loaded=0 stopping=0 swapping=0 bootstrapping=0
@@ -744,25 +774,8 @@ pac_install() (
   [[ "$#" -le 1 ]] || die "usage: $0 pac-install [FLCLASH_PORT]"
   [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 && "$port" -ne "$core_port" && "$port" -ne 10000 ]] \
     || die "FlClash's mixed port must be a decimal integer in 1..65535, excluding $core_port and 10000"
-  for path in "$HOME/.config" "$dir" "$HOME/Library" "$agents"; do
-    [[ ! -L "$path" && ( ! -e "$path" || -d "$path" ) ]] || die "$path is a symlink or not a directory"
-  done
-  for path in "${targets[@]}" "$dir/pac.log"; do
-    [[ ! -L "$path" && ( ! -e "$path" || -f "$path" ) ]] || die "$path is a symlink or not a regular file"
-  done
-  core_ready || die "the dedicated core is not running; run '$0 install' first"
-  check_plist_safe "$pac"
-  case "$(service_state "$pac")" in
-    unknown) die "failed to query service $pac; keeping installed files" ;;
-    loaded)
-      [[ -f "$agents/$pac.plist" ]] || die "$pac is loaded but its plist is missing; cannot restore the previous service"
-      was_loaded=1 ;;
-  esac
-
   finish_pac_install() {
     local rc="$1" restore_ok=1 i
-    trap - EXIT
-    trap '' HUP INT TERM
     if [[ "$rc" -ne 0 && "$stopping" -eq 1 ]]; then
       if [[ "$bootstrapping" -eq 1 ]]; then
         stop "$pac" || restore_ok=0
@@ -787,21 +800,34 @@ pac_install() (
       fi
       if [[ "$restore_ok" -eq 0 ]]; then
         printf 'STOP: PAC rollback incomplete; remaining snapshots preserved in %s and %s\n' "$state_stage" "$agent_stage" >&2
-        exit 1
+        return 1
       fi
       printf 'PAC rollback restored the previous files and service state.\n' >&2
     elif [[ "$rc" -ne 0 ]]; then
       printf 'PAC installation stopped before replacing any files or services.\n' >&2
     fi
-    if [[ -n "$state_stage" ]]; then rm -rf "$state_stage"; fi
-    if [[ -n "$agent_stage" ]]; then rm -rf "$agent_stage"; fi
-    if [[ "$rc" -ne 0 ]]; then exit 1; fi
+    if [[ -n "$state_stage" ]]; then rm -rf "$state_stage" || rc=1; fi
+    if [[ -n "$agent_stage" ]]; then rm -rf "$agent_stage" || rc=1; fi
+    return "$rc"
   }
 
-  umask 077
-  mkdir -p "$dir" "$agents"
-  trap 'finish_pac_install $?' EXIT
-  trap 'exit 1' HUP INT TERM
+  acquire_pac_lock finish_pac_install
+  for path in "$HOME/Library" "$agents"; do
+    [[ ! -L "$path" && ( ! -e "$path" || -d "$path" ) ]] || die "$path is a symlink or not a directory"
+  done
+  for path in "${targets[@]}" "$dir/pac.log"; do
+    [[ ! -L "$path" && ( ! -e "$path" || -f "$path" ) ]] || die "$path is a symlink or not a regular file"
+  done
+  core_ready || die "the dedicated core is not running; run '$0 install' first"
+  check_plist_safe "$pac"
+  case "$(service_state "$pac")" in
+    unknown) die "failed to query service $pac; keeping installed files" ;;
+    loaded)
+      [[ -f "$agents/$pac.plist" ]] || die "$pac is loaded but its plist is missing; cannot restore the previous service"
+      was_loaded=1 ;;
+  esac
+
+  mkdir -p "$agents"
   state_stage="$(mktemp -d "$dir/.pac-install.XXXXXX")"
   agent_stage="$(mktemp -d "$agents/.pac-install.XXXXXX")"
   backups=("$state_stage/old-server" "$state_stage/old-pac" "$agent_stage/old-plist")
@@ -834,17 +860,19 @@ NEXT
   exit 0
 )
 
-pac_remove() {
+pac_remove() (
+  acquire_pac_lock
   # Without its PAC file, macOS connects directly.
   require_pac_unused
   check_plist_safe "$pac"
   stop "$pac" || die "$pac did not unload in time; keeping installed files"
   rm -f "$agents/$pac.plist" "$dir/pac_server.py" "$dir/claude.pac" "$dir/pac.log"
   say "Removed the PAC service"
-}
+)
 
-uninstall() {
+uninstall() (
   local label name old_pid rc=0
+  acquire_pac_lock
   require_pac_unused
   [[ ! -e "$agents/$pac.plist" && ! -L "$agents/$pac.plist" ]] || die "the PAC service is still installed; run '$0 pac-remove' first"
   for label in "$menu" "$core"; do
@@ -877,7 +905,7 @@ Claude Code stays pinned to port 17896. To undo that, remove the 6 proxy keys fr
 Still to do by hand: detach the FlClash script, and run
    sudo sh "$src/killswitch.sh" remove
 NEXT
-}
+)
 
 case "${1:-}" in
   check | install | uninstall) "$1" ;;

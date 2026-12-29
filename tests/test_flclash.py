@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -1217,14 +1218,24 @@ class PacSetup(unittest.TestCase):
         self.stub("launchctl", """
 case "$1" in
   print) [ -f "$HOME/loaded" ] && exit 0; exit 113 ;;
-  bootout) echo "bootout $2" >> "$HOME/service-events"; rm -f "$HOME/loaded" ;;
+  bootout)
+    if [ "${HOLD_BOOTOUT:-}" = 1 ] && [ ! -e "$HOME/bootout-entered" ]; then
+      touch "$HOME/bootout-entered"
+      while [ ! -e "$HOME/resume-bootout" ]; do sleep 0.02; done
+    fi
+    echo "bootout $2" >> "$HOME/service-events"
+    rm -f "$HOME/loaded"
+    ;;
   bootstrap)
     if grep -q '<string>OLD</string>' "$3"; then
       echo 'bootstrap OLD' >> "$HOME/service-events"
       echo OLD > "$HOME/loaded"
     else
       echo 'bootstrap new' >> "$HOME/service-events"
-      [ "${FAIL_BOOTSTRAP:-}" != 1 ] || exit 1
+      if [ "${FAIL_BOOTSTRAP:-}" = 1 ] && [ ! -e "$HOME/bootstrap-failed" ]; then
+        touch "$HOME/bootstrap-failed"
+        exit 1
+      fi
       echo new > "$HOME/loaded"
       if [ "${INTERRUPT_INSTALL:-}" = 1 ]; then kill -TERM "$PPID"; fi
     fi
@@ -1255,9 +1266,9 @@ cat "$HOME/.config/claude-egress/claude.pac"
         self.loaded.write_text("OLD\n")
         return [path.read_bytes() for path in (self.pac_file, self.server, self.plist)]
 
-    def setup_command(self, action):
+    def setup_command(self, action, **extra_env):
         return subprocess.run(["/bin/bash", str(HERE / "setup.sh"), action],
-                              env={**os.environ, **self.env}, capture_output=True, text=True, timeout=30)
+                              env={**os.environ, **self.env, **extra_env}, capture_output=True, text=True, timeout=30)
 
     def install(self, *ports, **extra_env):
         call = shlex.join(["pac_install", *ports])
@@ -1289,6 +1300,32 @@ printf '<dictionary> {{\n  ProxyAutoConfigEnable : 1\n  ProxyAutoConfigURLString
                 self.assertIn("still uses", result.stderr)
                 self.assertTrue(self.pac_file.exists())
                 self.assertFalse(self.events.exists())
+
+    def test_teardown_refuses_when_networksetup_is_missing(self):
+        before = self.prior_install()
+        (self.bin / "networksetup").unlink()
+        path = f"{self.bin}:/usr/bin:/bin"
+        core_plist = self.agents / f"{self.CORE}.plist"
+        config = self.state / "egress.yaml"
+        core_plist.write_bytes(plistlib.dumps({
+            "Label": self.CORE,
+            "ProgramArguments": ["/usr/local/bin/mihomo", "-d", str(self.state), "-f", str(config)],
+        }))
+        core_before = core_plist.read_bytes()
+        for action in ("pac-remove", "uninstall"):
+            with self.subTest(action=action):
+                if action == "uninstall":
+                    self.plist.unlink(missing_ok=True)  # Otherwise the managed plist alone blocks uninstall.
+                result = self.setup_command(action, PATH=path)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("could not verify", result.stderr)
+                self.assertEqual([self.pac_file.read_bytes(), self.server.read_bytes()], before[:2])
+                self.assertEqual(self.loaded.read_text(), "OLD\n")
+                self.assertFalse(self.events.exists())
+                self.assertEqual(core_plist.read_bytes(), core_before)
+                self.assertFalse((self.state / ".pac.lock").exists())
+                if action == "pac-remove":
+                    self.assertEqual(self.plist.read_bytes(), before[2])
 
     def test_pac_remove_checks_secondary_service_and_query_errors(self):
         self.prior_install()
@@ -1351,6 +1388,49 @@ esac
                 self.assertEqual(self.events.read_text().splitlines()[-3], "bootstrap new")
                 self.assertEqual(self.events.read_text().splitlines()[-1], "bootstrap OLD")
                 self.assertFalse(list(self.state.glob(".pac-install.*")) or list(self.agents.glob(".pac-install.*")))
+                self.assertFalse((self.state / ".pac.lock").exists())
+
+    def test_pac_lifecycle_rejects_overlapping_operations(self):
+        result = self.install("7893")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        paths = (self.pac_file, self.server, self.plist)
+        installed = [path.read_bytes() for path in paths]
+        service_events = self.events.read_text()
+        lock = self.state / ".pac.lock"
+        entered = self.home / "bootout-entered"
+        resume = self.home / "resume-bootout"
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            failing = workers.submit(self.install, "7894", HOLD_BOOTOUT="1", FAIL_BOOTSTRAP="1")
+            try:
+                deadline = time.monotonic() + 5
+                while not entered.exists() and not failing.done() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(entered.exists(), "reinstall did not reach bootout")
+                for action in ("pac-install", "pac-remove", "uninstall"):
+                    with self.subTest(action=action):
+                        if action == "pac-install":
+                            contender = workers.submit(self.install, "7895")
+                        else:
+                            contender = workers.submit(self.setup_command, action)
+                        blocked = contender.result(timeout=3)
+                        self.assertEqual(blocked.returncode, 1, blocked.stderr)
+                        self.assertIn("another PAC setup operation is already in progress", blocked.stderr)
+                        self.assertTrue(lock.is_dir())
+                        self.assertEqual(self.events.read_text(), service_events)
+                        self.assertEqual([path.read_bytes() for path in paths], installed)
+            finally:
+                resume.touch()
+            failed = failing.result(timeout=5)
+
+        self.assertEqual(failed.returncode, 1, failed.stderr)
+        self.assertIn("PAC rollback restored", failed.stderr)
+        self.assertEqual([path.read_bytes() for path in paths], installed)
+        self.assertEqual(self.loaded.read_text(), "new\n")
+        self.assertFalse(lock.exists())
+        result = self.setup_command("pac-remove")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(lock.exists())
 
     def test_pac_install_serves_default_and_custom_mixed_ports_on_canonical_url(self):
         evaluate = """

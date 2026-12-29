@@ -13,7 +13,7 @@ Run the bundled script from the skill root:
 Useful flags:
 
 - `--client auto|clash-party|flclash`: select the client profile explicitly (pass `--client` whenever both Clash Party and FlClash are installed or right after switching).
-- `--desktop-path auto|tun|pac`: with FlClash, how Claude Desktop reaches the port. `auto` selects `pac` when it finds the managed PAC plist, including malformed files and symlinks that the audit must flag. Use `--desktop-path pac` for an explicit PAC audit.
+- `--desktop-path auto|tun|pac`: with FlClash, how Claude Desktop reaches the port. `auto` selects `pac` when it finds the managed PAC plist or macOS has an enabled PAC URL on the local PAC port. Use `--desktop-path pac` for an explicit PAC audit.
 - `--json`: emit a compact, sanitized machine-readable JSON report (never echoes raw proxy URLs, credentials, `NO_PROXY` hostnames, raw `curl` stderr, raw log lines, or user IPs).
 - `--offline`: skip live `curl` probes and live PAC fetch.
 - `--port <port>`: audit a custom decimal dedicated proxy port (`1..65535`) instead of `17896`.
@@ -35,6 +35,8 @@ Useful flags:
 - `3`: no failures detected, but one or more checks are `unverified` (for example, non-root execution cannot read `/Library/Objective-See/LuLu/rules.plist`; verify rules manually in the LuLu UI).
 
 ### Expected pass criteria
+
+For FlClash with PAC, follow the [PAC and LuLu setup](flclash.md#pac-and-lulu) before running the audit. When removing it, follow the [PAC rollback order](flclash.md#roll-back) and confirm `pac-remove` succeeds before uninstalling the core.
 
 | Check | Client | Expected Result |
 |---|---|---|

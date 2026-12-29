@@ -8,16 +8,18 @@ description: >-
 
 Set up and audit fail-closed IP protection for native **Claude Desktop**, **Claude Duet (`Aibo`)**, and **Claude Code CLI** on macOS, without a VM. Claude reaches the network only through `127.0.0.1:17896`. If the proxy fails, Claude is blocked and never connects directly.
 
+Run the commands in this guide from the Skill directory (`skills/claude-ip-shield/` in the repository).
+
 ## One Design, Two Options
 
 The user makes one choice, the proxy client, and it also decides the firewall. Everything else is shared.
 
 | Layer | With Clash Party | With FlClash |
 |---|---|---|
-| 1. Proxy client on `127.0.0.1:17896` (`udp: false`, no `DIRECT`, UDP of matched Claude traffic rejected) | Override plus local PAC at `http://127.0.0.1:10000/pac`; `fallback` group ending in `REJECT` | Dedicated `mihomo` core starts blocked. Pick a route or enable dedicated failover from the menu. Desktop uses TUN (`flclash/flclash-relay.js` in rule mode) or a local PAC file (`flclash/setup.sh pac-install`) |
-| 2. CLI settings | The 6 proxy keys from `templates/claude-settings.env.json` in `~/.claude/settings.json` | Same keys, written by `flclash/setup.sh install` |
+| 1. Proxy client on `127.0.0.1:17896` (`udp: false`, no `DIRECT`, UDP of matched Claude traffic rejected) | Override plus local PAC at `http://127.0.0.1:10000/pac`; `fallback` group ending in `REJECT` | Dedicated `mihomo` core starts blocked. Pick a route or enable dedicated failover from the menu. Desktop uses TUN (`flclash/flclash-relay.js` in rule mode) or a local PAC file (`bash flclash/setup.sh pac-install`) |
+| 2. CLI settings | The 6 proxy keys from `templates/claude-settings.env.json` in `~/.claude/settings.json` | Same keys, written by `bash flclash/setup.sh install` |
 | 3. Firewall | LuLu v4.6.0+ passive mode, per Claude app | `pf` rules from `flclash/killswitch.sh`, for Anthropic's published address ranges only. With PAC: the LuLu rules, and `pf` is optional |
-| 4. Read-only audit | `scripts/audit_claude_ip.sh --client clash-party` | `scripts/audit_claude_ip.sh --client flclash` |
+| 4. Read-only audit | `./scripts/audit_claude_ip.sh --client clash-party` | `./scripts/audit_claude_ip.sh --client flclash` |
 | Guide | [references/architecture-and-layers.md](references/architecture-and-layers.md) | [references/flclash.md](references/flclash.md) |
 
 **With FlClash, match the LuLu rules to the Desktop path.** The strict Desktop rules allow only ports `17896` and `10000` on `127.0.0.1`. PAC needs them to stay fail-closed; with TUN they would block Desktop.
@@ -26,7 +28,7 @@ The FlClash part has not been tested on real hardware by the maintainer. Tell th
 
 ## Mandatory Safety Guardrails
 
-1. **Always audit first**: run `scripts/audit_claude_ip.sh` (read-only, never uses `sudo`). Exit `3` (`unverified`) means no failures were found but privileged or manual checks remain (for example root-owned LuLu files, `pf` status, or FlClash TUN/relay state).
+1. **Always audit first**: run `./scripts/audit_claude_ip.sh` (read-only, never uses `sudo`). Exit `3` (`unverified`) means no failures were found but privileged or manual checks remain (for example root-owned LuLu files, `pf` status, or FlClash TUN/relay state).
 2. **Backup, diff, and confirm before any write**: before installing apps, editing overrides, modifying `~/.claude/settings.json`, changing LuLu rules, installing `pf`, or restarting services, back up every target, show the exact diff or command, and obtain explicit user approval.
 3. **Never bypass macOS security controls**: never disable SIP, code signing, or TCC. LuLu's Network Extension approval in **System Settings → General → Login Items & Extensions** must be clicked by the human user.
 4. **Never expose secrets or private data**: never read, print, log, or commit API keys, auth tokens, proxy credentials, cookies, or subscription URLs.
@@ -55,7 +57,7 @@ Only one program can own `127.0.0.1:17896`, and the old protection must stay up 
 2. Prepare the new client's configuration while the old setup keeps running.
 3. Stop the old setup, then run `bash flclash/setup.sh check` to confirm that port `17896` is free:
    - **Leaving Clash Party:** turn off its `17896` listener and PAC, and disable the strict LuLu Desktop rules.
-   - **Leaving FlClash with PAC:** with the Claude apps closed, turn off **Automatic Proxy Configuration** on each configured macOS network service. Run `bash skills/claude-ip-shield/flclash/setup.sh pac-remove`, then `bash skills/claude-ip-shield/flclash/setup.sh uninstall`. Require exit `0` at each step before removing the Claude LuLu rules. Remove the optional `pf` rules if the user no longer wants them.
+   - **Leaving FlClash with PAC:** with the Claude apps closed, turn off **Automatic Proxy Configuration** on each configured macOS network service. Run `bash flclash/setup.sh pac-remove`, then `bash flclash/setup.sh uninstall`. Require exit `0` at each step before removing the Claude LuLu rules. Remove the optional `pf` rules if the user no longer wants them.
    - **Leaving FlClash with TUN:** run `bash flclash/setup.sh uninstall` (it must exit `0`), detach `flclash-relay.js`, and run `sudo sh flclash/killswitch.sh remove` if the user no longer wants the `pf` rules.
 4. Set up the new client and its firewall, then verify as in step 4 of the workflow.
 5. Reopen the Claude apps once the audit reports no failures and the manual checks pass.

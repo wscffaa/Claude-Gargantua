@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import socket
 import stat
@@ -12,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -326,6 +329,8 @@ if url == "http://127.0.0.1:{self.pac_port}/pac":
         sys.stderr.write("missing --noproxy '*' for PAC fetch\\n")
         sys.exit(94)
     sys.stdout.write({json.dumps(pac_text)})
+    if "--write-out" in argv:
+        sys.stdout.write("\\n200")
     sys.exit(0)
 
 if "--noproxy" not in argv or argv[argv.index("--noproxy") + 1] != "":
@@ -2636,8 +2641,10 @@ process.stdout.write(JSON.stringify(out.rules.slice(0, -1)));
 
             self.assertEqual(fx.run_audit("--desktop-path", "bogus", "--offline").returncode, 2)
             # Strict LuLu rules break the TUN path, but the PAC path needs them.
+            fx.set_scutil_pac(enabled=False)
             code, checks = audit()
             self.assertEqual((code, checks["lulu_rules"]["status"], checks["pac"]["status"]), (1, "fail", "skip"))
+            fx.set_scutil_pac(enabled=True)
             code, checks = audit("--desktop-path", "pac", "--pac-url", "http://127.0.0.1:10000/pac")
             self.assertEqual((code, checks["lulu_rules"]["status"], checks["pac"]["status"]), (3, "pass", "pass"))
             self.assertEqual(checks["flclash_runtime"]["details"]["desktopPath"], "pac")
@@ -2681,6 +2688,96 @@ process.stdout.write(JSON.stringify(out.rules.slice(0, -1)));
         payload = json.loads(result.stdout)
         self.assertEqual(payload["schemaVersion"], 1)
         return next(c for c in payload["checks"] if c["id"] == "pac")
+
+    def test_flclash_pac_requires_http_200_and_valid_utf8(self):
+        response = (200, b"")
+
+        class PacHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                status, body = response
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # curl closes the connection when Content-Length exceeds the limit.
+
+            def log_message(self, *_args):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp, http.server.HTTPServer(("127.0.0.1", 0), PacHandler) as server:
+            fx = AuditFixtureEnv(Path(tmp), pac_port=server.server_port)
+            (fx.apps_dir / "FlClash.app").mkdir()
+            body = self.set_flclash_pac(fx).encode("utf-8")
+            url = f"http://127.0.0.1:{server.server_port}/pac"
+            real_curl = shutil.which("curl")
+            self.assertIsNotNone(real_curl, "curl is needed for the local HTTP PAC fixture")
+            probes = fx.curl_stub.with_name("curl-probes")
+            fx.curl_stub.rename(probes)
+            make_executable(fx.curl_stub, f"""#!/bin/sh
+for url; do :; done
+if [ "$url" = {shlex.quote(url)} ]; then exec {shlex.quote(real_curl)} "$@"; fi
+exec {shlex.quote(str(probes))} "$@"
+""")
+
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                for label, status, content, expected, error in (
+                    ("ok", 200, body, "pass", None),
+                    ("redirect", 302, body, "fail", None),
+                    ("not_found", 404, body, "fail", None),
+                    ("server_error", 500, body, "fail", None),
+                    ("invalid_utf8", 200, body + b"\xff", "fail", "invalid_utf8"),
+                    ("binary_pac", 200, body + b"\0", "fail", "binary_pac"),
+                    ("oversized", 200, body + b" " * (1024 * 1024), "fail", None),
+                ):
+                    with self.subTest(label=label):
+                        response = (status, content)
+                        pac = self.get_flclash_pac_check(fx, "--desktop-path", "pac", "--pac-url", url)
+                        self.assertEqual(pac["status"], expected)
+                        self.assertEqual(pac["details"]["pacFetched"], expected == "pass")
+                        if status != 200:
+                            self.assertEqual(pac["details"]["fetchHttpStatus"], status)
+                        if error:
+                            self.assertEqual(pac["details"]["pacError"], error)
+                        if label == "oversized":
+                            self.assertIn("exceeds the size limit", pac["summary"])
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_pac_file_rejects_invalid_utf8_with_json_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            path = fx.root / "invalid.pac"
+            path.write_bytes(b"\xff")
+            result = fx.run_audit("--offline", "--pac-file", str(path), "--json")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["schemaVersion"], 1)
+            pac = next(c for c in payload["checks"] if c["id"] == "pac")
+            self.assertEqual(pac["status"], "fail")
+            self.assertEqual(pac["details"]["pacError"], "invalid_utf8")
+
+    def test_flclash_auto_detects_active_local_pac_with_missing_plist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = AuditFixtureEnv(Path(tmp))
+            (fx.apps_dir / "FlClash.app").mkdir()
+            self.assertFalse(fx.flclash_pac_plist_path.exists())
+            for url in ("http://127.0.0.1:10000/pac", "http://localhost:10000/claude.pac"):
+                with self.subTest(url=url):
+                    fx.set_scutil_pac(pac_url=url)
+                    result = fx.run_audit("--client", "flclash", "--desktop-path", "auto", "--json")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    payload = json.loads(result.stdout)
+                    self.assertEqual(payload["schemaVersion"], 1)
+                    checks = {c["id"]: c for c in payload["checks"]}
+                    self.assertEqual(checks["pac"]["status"], "fail")
+                    self.assertEqual(checks["flclash_runtime"]["details"]["desktopPath"], "pac")
+                    self.assertIn("plist is missing", checks["pac"]["summary"])
+            self.assertEqual(self.get_flclash_pac_check(fx, "--desktop-path", "tun")["status"], "skip")
 
     def test_flclash_pac_system_state_must_be_verifiable(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2803,6 +2900,7 @@ esac
             # 3. Core plist present (even alongside Clash Party.app) -> auto selects flclash
             fx.flclash_core_plist_path.parent.mkdir(parents=True, exist_ok=True)
             fx.flclash_core_plist_path.write_text("stub", encoding="utf-8")
+            fx.set_scutil_pac(enabled=False)
             res_strict_lulu = fx.run_audit("--offline", "--json")
             data, cmap = checks_by_id(res_strict_lulu)
             self.assertEqual((data["client"], data["clientReason"]), ("flclash", "flclash_core_plist_present"))

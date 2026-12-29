@@ -137,6 +137,7 @@ With PAC, first quit the Claude apps and turn off Automatic Proxy Configuration 
 
 ```sh
 bash flclash/setup.sh uninstall
+# Only if you installed the pf firewall (required with TUN, optional with PAC)
 sudo sh flclash/killswitch.sh remove
 ```
 
