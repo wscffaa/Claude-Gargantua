@@ -6,12 +6,14 @@ body:
   - type: markdown
     attributes:
       value: |
-        `Claude-Gargantua` focuses on macOS + Clash Party + LuLu v4.6.0+ passive mode + read-only auditing.
+        This form is public. Use synthetic examples and omit logs, credentials, IPs, local paths and subscription links.
+        For vulnerabilities, read the [security policy](https://github.com/wscffaa/Claude-Gargantua/security/policy).
+        For harassment or abuse, see the [Code of Conduct](https://github.com/wscffaa/Claude-Gargantua/blob/main/CODE_OF_CONDUCT.md).
   - type: textarea
     id: problem
     attributes:
       label: Problem or Motivation
-      description: What real leak vector, usability gap, or audit limitation does this address?
+      description: What usability gap or documented workflow would this improve?
     validations:
       required: true
   - type: textarea

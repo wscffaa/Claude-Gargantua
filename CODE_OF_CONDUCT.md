@@ -16,6 +16,10 @@ We pledge to make participation in `Claude-Gargantua` a harassment-free experien
 - Publishing others' private information or security credentials without explicit permission.
 - Promoting bypasses of macOS security controls (such as disabling SIP, TCC, or code signing) or distributing untrusted binaries.
 
-## Enforcement
+## Reporting unacceptable behavior
 
-Instances of unacceptable behavior may be reported privately to the repository maintainer via the maintainer's GitHub profile ([github.com/wscffaa](https://github.com/wscffaa)) or GitHub's content reporting and moderation tools (please reserve GitHub Security Advisories exclusively for security vulnerabilities as described in [SECURITY.md](SECURITY.md)). Adapted from the [Contributor Covenant, version 2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct/).
+Use [GitHub’s abuse reporting tools](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam) to report harassment, spam or other abusive conduct. Use the report option on the relevant content when available. Otherwise follow GitHub’s instructions for reporting a user. Keep private evidence and personal details out of public threads.
+
+## Attribution
+
+Adapted from the [Contributor Covenant, version 2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct/) by the Contributor Covenant contributors, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). This project shortened the pledge and standards, added privacy and platform safety examples, and replaced the enforcement guidelines with GitHub reporting instructions.

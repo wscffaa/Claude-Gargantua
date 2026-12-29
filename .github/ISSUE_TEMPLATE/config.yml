@@ -1,8 +1,11 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Security Vulnerability Report (Private)
-    url: https://github.com/wscffaa/Claude-Gargantua/security/advisories/new
-    about: Privately report security, firewall-bypass, or credential-sanitization vulnerabilities.
-  - name: Questions, Safety & Troubleshooting FAQ
-    url: https://github.com/wscffaa/Claude-Gargantua#faq-safety--troubleshooting
-    about: Check setup guidance, exit codes, and common macOS Clash Party + LuLu troubleshooting answers.
+  - name: Suspected vulnerability
+    url: https://github.com/wscffaa/Claude-Gargantua/security/policy
+    about: Read the security policy before sharing details. Do not open a public issue.
+  - name: Harassment or abuse
+    url: https://github.com/wscffaa/Claude-Gargantua/blob/main/CODE_OF_CONDUCT.md
+    about: Follow the conduct reporting instructions. Keep personal details private.
+  - name: Questions, safety and troubleshooting
+    url: https://github.com/wscffaa/Claude-Gargantua#faq--troubleshooting
+    about: Review the setup and troubleshooting guidance.

@@ -1,23 +1,31 @@
-# Contributing to `Claude-Gargantua`
+# Contributing to Claude-Gargantua
 
-Thank you for helping improve `Claude-Gargantua` (**macOS Primary · iPhone Companion · Windows CLI Example**). Please review our [Code of Conduct](https://github.com/wscffaa/Claude-Gargantua/blob/main/CODE_OF_CONDUCT.md) and [Security Policy](https://github.com/wscffaa/Claude-Gargantua/blob/main/SECURITY.md) before opening an Issue or Pull Request.
+For a routine bug, describe the platform, client, version, expected result and a small synthetic example. Keep real settings, logs, audit reports, addresses, credentials and subscription URLs out of issues, pull requests and fixtures.
 
-## Local Verification
+- For a suspected vulnerability, follow [Security](SECURITY.md) before sharing details.
+- For harassment or abuse, follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+- Before trying configuration changes, review [Safety](SAFETY.md) and the rollback steps.
 
-Run the read-only audit script and isolated unit test suite before opening a Pull Request:
+## Local checks
+
+For documentation changes, run these checks from the repository root with Python 3. They read repository files and require no running client or network access.
 
 ```sh
-./skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline
-bash -n skills/claude-ip-shield/scripts/audit_claude_ip.sh
-node --check skills/claude-ip-shield/templates/clash-party-override.js
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_audit_claude_ip -v
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_audit_claude_ip.TestPublicDocs -v
+git diff --check
 ```
 
-`tests/test_flclash.py` starts synthetic `mihomo` instances and (when `FLCLASH_LIVE_PORT_TESTS=1`) exercises `setup.sh` against port `17896` with stubbed `launchctl`; run it only in an isolated environment or rely on GitHub-hosted CI.
+Keep [English](README.md) and [简体中文](README.zh.md) in sync. Preview both themes at narrow widths, check the text alternative and include a static fallback for motion. For new media, record the source, credit, modifications and permission to redistribute in [Third-party notices](THIRD_PARTY_NOTICES.md).
 
-## Contribution Rules
+## Code changes
 
-- Keep scope focused on **macOS (Layer 1: Clash Party or FlClash on `127.0.0.1:17896`; Layer 2: `~/.claude/settings.json`; Layer 3: LuLu v4.6.0+ passive mode or `pf` rules)**; do not add untested proxy clients or Proxifier configurations.
-- Never commit API keys, auth tokens, proxy credentials, subscription URLs, real IP addresses, local user paths, or Python bytecode (`__pycache__/`, `*.pyc`).
-- Keep `skills/claude-ip-shield/scripts/audit_claude_ip.sh` strictly read-only, preserve the `skills/claude-ip-shield/` path for backward compatibility, and preserve `schemaVersion: 1` JSON compatibility and exit codes `0`/`1`/`2`/`3`.
-- Keep all tests isolated inside temporary directories so running tests never modifies host macOS configurations.
+Keep the audit read-only. Preserve the `skills/claude-ip-shield/` path, `schemaVersion: 1` and exit codes `0`, `1`, `2` and `3`. Test with temporary fixtures. Document the client and platform coverage of your change.
+
+```sh
+bash -n skills/claude-ip-shield/scripts/audit_claude_ip.sh
+node --check skills/claude-ip-shield/templates/clash-party-override.js
+```
+
+Use an isolated runner for the [full test workflow](.github/workflows/test-skill.yml). The audit suite includes a macOS system listener test. The FlClash suite can start local services, run a test browser and use fixed ports. Leave `FLCLASH_LIVE_PORT_TESTS=1` to disposable CI runners.
+
+Running `audit_claude_ip.sh --offline` on a personal machine inspects local files and state. It is optional and unnecessary for a contribution. In your pull request, list the checks you ran and what you left to CI.

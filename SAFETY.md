@@ -2,11 +2,11 @@
 
 English | [中文](SAFETY.zh.md)
 
-This document defines the operational safety boundaries, host-modification guarantees, and rollback contracts of `Claude-Gargantua`. For private vulnerability reporting, see [SECURITY.md](SECURITY.md). For community behavior guidelines, see [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+Use this project only on systems and networks you are authorized to manage. Respect service terms and access restrictions. For suspected vulnerabilities, follow [Security](SECURITY.md). For abuse, see the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## What `Claude-Gargantua` Touches (Only After Confirmation)
+## Before changing anything
 
-Every workflow starts with the strictly read-only script `skills/claude-ip-shield/scripts/audit_claude_ip.sh`. No file, proxy rule, or firewall setting is written until the operator reviews a timestamped backup plan, inspects the exact diff or command, and grants explicit confirmation:
+Start with the read-only `skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline` if you have permission to inspect local state. Review the exact command or diff, make a dated backup, and get approval before each change. Setup and removal commands can modify the host as soon as you run them.
 
 | Target | Exact Scope Modified | Backup & Guardrail |
 |---|---|---|
@@ -18,13 +18,20 @@ Every workflow starts with the strictly read-only script `skills/claude-ip-shiel
 | FlClash PAC service (`flclash/setup.sh pac-install`, optional) | Writes `~/Library/LaunchAgents/local.claude-egress.pac.plist` and `claude.pac`, `pac_server.py`, `pac.log` in `~/.config/claude-egress/` | Serves `http://127.0.0.1:10000/pac` on loopback. The user configures macOS Automatic Proxy Configuration. `pac-remove` refuses if the PAC is in use or the setting cannot be verified |
 | FlClash `pf` firewall (`flclash/killswitch.sh`) | Installs `/Library/LaunchDaemons/local.claude-egress.killswitch.plist` and `/Library/Application Support/claude-egress/pf.rules`, and may enable `pf` | Requires `sudo` run directly by the user; `status` succeeds only if these rules are active and unchanged. `remove` deletes the daemon and rule file but may leave `pf` enabled |
 
-## What Is Never Read, Printed, Logged, or Touched
+## What an audit can tell you
 
-- No credential or secret access: `audit_claude_ip.sh` and the skill never read, print, log, or transmit API keys (`ANTHROPIC_API_KEY`), auth tokens, proxy usernames/passwords, browser cookies, subscription URLs, or node names.
-- No raw diagnostic leaks: `--json` and text reports emit only sanitized booleans, counts, status values, and version numbers (`schemaVersion: 1`), never raw proxy URLs, `NO_PROXY` hostnames, active LuLu profile names, raw `curl` stderr, raw `main.log` lines, or user IPs.
-- No raw hosts or base-URL echoes: `audit_claude_ip.sh` reports only matched domain names, counts, booleans, and domain categories; it never prints full `ANTHROPIC_BASE_URL` values, credentials, hosts file comments, or arbitrary addresses, and it never edits `/etc/hosts`.
-- No privilege escalation: `audit_claude_ip.sh` never invokes `sudo` and never writes to disk; when root-owned LuLu files cannot be read, it exits `3` (`unverified`) rather than escalating privileges or faking a pass.
-- No unrelated host changes or telemetry: unrelated macOS apps, system files, SSH keys, and shell profiles are never modified, and the tool makes no analytics or phone-home requests.
+The audit reads local state, including settings, hosts entries, application files, logs and relevant firewall preferences. Files may contain sensitive values even when the report omits them. Keep both text and JSON output private. Share only check names and statuses from synthetic examples.
+
+`--offline` skips live PAC retrieval and external probes. Local checks can still inspect listeners or try a loopback connection. Without `--offline`, the audit can fetch the configured PAC and contact Claude, Anthropic and Sift endpoints. Review destinations and get permission before any live check.
+
+| Exit | What to do |
+|---|---|
+| `0` | Review `warn` and `skip` entries even when the overall result is `pass`. |
+| `1` | Stop and investigate the failed checks. A failure takes precedence over `unverified`. |
+| `2` | Correct the arguments before relying on any output. |
+| `3` | Verify missing evidence manually. Examples include unreadable LuLu rules and FlClash runtime state. |
+
+The audit runs without `sudo` and reports a snapshot. It does not continuously enforce rules. Recheck after a client update, configuration edit or network change. Keep affected apps closed while required checks are unresolved.
 
 ## Network-Layer Protection Boundary
 
@@ -41,7 +48,7 @@ Preserve vendor signing and same-origin TLS. See [official app integrity](skills
 
 ## Independent Per-Layer Rollback
 
-Every layer reverts independently without affecting the rest of macOS networking:
+Quit the affected apps first. Review each layer you changed. System proxy and firewall changes can affect other applications, so check shared settings before and after rollback.
 
 1. Layer 1 (Clash Party): detach the local Override and switch System Proxy PAC off in Clash Party, then reload.
 2. Layer 1 (FlClash). Quit the Claude apps. With PAC, turn off Automatic Proxy Configuration on each configured macOS network service, then run `bash skills/claude-ip-shield/flclash/setup.sh pac-remove`. Continue after it exits `0`. Run `bash skills/claude-ip-shield/flclash/setup.sh uninstall` and confirm exit `0` before removing the LuLu rules. This unloads the core, releases `127.0.0.1:17896`, and removes the core and menu LaunchAgents and both apps. It keeps `~/.config/claude-egress/` and the `settings.json` proxy keys. With TUN, detach `flclash/flclash-relay.js` in FlClash.

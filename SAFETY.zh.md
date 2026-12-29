@@ -2,11 +2,11 @@
 
 [English](SAFETY.md) | 中文
 
-本文档明确 `Claude-Gargantua` 的运行安全边界、宿主修改范围与逐层回滚契约。私密安全漏洞报告请参阅 [SECURITY.md](SECURITY.md)，社区行为准则请参阅 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+仅在获准管理的设备和网络上使用本项目，遵守服务条款和访问限制。疑似漏洞请按 [SECURITY.md](SECURITY.md) 处理，骚扰等行为问题请参阅 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
-## `Claude-Gargantua` 仅在明确确认后触碰的范围
+## 改动前的确认
 
-所有工作流均从严格只读脚本 `skills/claude-ip-shield/scripts/audit_claude_ip.sh` 开始。在操作者确认时间戳备份、审阅精确 diff 或命令并明确批准之前，不会写入任何文件、代理规则或防火墙配置：
+获准检查本地状态后，先用 `skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline` 进行只读审计。逐项审阅命令或差异，做好带日期的备份，每次改动前征得批准。安装和移除命令一旦执行就可能改动系统。
 
 | 目标位置 | 精确修改范围 | 备份与护栏 |
 |---|---|---|
@@ -18,13 +18,20 @@
 | FlClash PAC 服务（`flclash/setup.sh pac-install`，可选） | 写入 `~/Library/LaunchAgents/local.claude-egress.pac.plist`，以及 `~/.config/claude-egress/` 下的 `claude.pac`、`pac_server.py`、`pac.log` | 在回环地址提供 `http://127.0.0.1:10000/pac`。macOS「自动代理配置」由用户设置。PAC 仍在使用或设置无法核实时，`pac-remove` 会拒绝执行 |
 | FlClash `pf` 防火墙（`flclash/killswitch.sh`） | 安装 `/Library/LaunchDaemons/local.claude-egress.killswitch.plist` 与 `/Library/Application Support/claude-egress/pf.rules`，并可能启用 `pf` | 须由用户本人加 `sudo` 执行；只有这些规则已生效且未被改动时，`status` 才算通过。`remove` 会删掉 daemon 与规则文件，但可能保留 `pf` 启用状态 |
 
-## 绝不读取、打印、记录或修改的内容
+## 如何判断审计结果
 
-- 不接触凭据与密钥：`audit_claude_ip.sh` 与 Skill 绝不读取、打印、记录或传输 API Key（`ANTHROPIC_API_KEY`）、认证令牌、代理账号密码、浏览器 Cookie、订阅链接或节点名称。
-- 不泄露原始诊断信息：`--json` 与文本报告仅输出严格脱敏的布尔值、计数与枚举（`schemaVersion: 1`），绝不回显原始代理 URL、`NO_PROXY` 主机名、LuLu 活动 profile 名称、原始 `curl` stderr、原始 `main.log` 内容或用户 IP。
-- 不回显原始 hosts 或 Base URL：`audit_claude_ip.sh` 仅输出匹配到的域名、计数、布尔值与域名类别；绝不打印完整 `ANTHROPIC_BASE_URL`、凭据、hosts 注释或无关地址，也绝不修改 `/etc/hosts`。
-- 不做提权操作：`audit_claude_ip.sh` 绝不调用 `sudo` 且不写磁盘；遇 root 权限 LuLu 文件不可读时返回退出码 `3`（`unverified`），绝不强行提权或伪造通过。
-- 不动无关宿主配置且无遥测：绝不修改无关 macOS 应用、系统文件、SSH 密钥或 Shell 配置，工具本身不含任何埋点或上报请求。
+审计会读取本地设置、hosts 条目、应用文件、日志及相关防火墙偏好。即使报告省略了敏感值，原文件仍可能包含这些信息。请将文本和 JSON 报告留在本地，对外仅提供合成示例中的检查项名称和状态。
+
+`--offline` 跳过在线 PAC 获取和外部探测。本地检查仍可能查看监听状态或尝试连接回环端口。去掉 `--offline` 后，审计可能获取配置的 PAC，并访问 Claude、Anthropic 和 Sift 的服务端点。请先核对目标并取得许可。
+
+| 退出码 | 处理方式 |
+|---|---|
+| `0` | 即使总体结果为 `pass`，仍要查看 `warn` 和 `skip` 项。 |
+| `1` | 暂停并排查失败项。失败优先于 `unverified`。 |
+| `2` | 修正命令参数后再检查。 |
+| `3` | 手动补充核验，例如无法读取的 LuLu 规则或 FlClash 运行状态。 |
+
+审计无需 `sudo`，结果只反映当时状态，单次检查不能保证持续防护。客户端更新、配置变动或切换网络后请重新检查。必要检查尚未完成时，保持相关应用关闭。
 
 ## 网络层防护边界
 
@@ -41,7 +48,7 @@
 
 ## 逐层独立回滚
 
-每一层均可独立撤回，不影响 macOS 其余网络功能：
+先退出相关应用，逐层核对改动。系统代理和防火墙设置可能影响其他应用，回滚前后都要确认共享设置。
 
 1. 第 1 层（Clash Party）：在 Clash Party 中解绑本地覆写并关闭系统代理 PAC，重载配置即可恢复。
 2. 第 1 层（FlClash）。先退出 Claude 应用。使用 PAC 时，在 macOS 上关闭每个已配置网络服务的「自动代理配置」，再运行 `bash skills/claude-ip-shield/flclash/setup.sh pac-remove`。确认退出码为 `0` 后继续。运行 `bash skills/claude-ip-shield/flclash/setup.sh uninstall`，确认退出码为 `0` 后再移除 LuLu 规则。该命令会卸载核心、释放 `127.0.0.1:17896`，并移除核心和菜单的 LaunchAgents 及两个应用。保留 `~/.config/claude-egress/` 和 `settings.json` 代理键。使用 TUN 时，在 FlClash 中解绑 `flclash/flclash-relay.js`。

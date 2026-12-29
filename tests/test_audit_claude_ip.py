@@ -17,7 +17,9 @@ import textwrap
 import threading
 import unittest
 import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILL_ROOT = REPO_ROOT / "skills" / "claude-ip-shield"
@@ -3199,6 +3201,148 @@ esac
         self.assertGreater(gif_asset.stat().st_size, 0, "Empty visual asset: .github/assets/audit-demo.gif")
         gif_header = gif_asset.read_bytes()[:6]
         self.assertIn(gif_header, (b"GIF87a", b"GIF89a"), "audit-demo.gif missing valid GIF header")
+
+
+class ReadmeHTML(HTMLParser):
+    """Collect each inline image with its enclosing link and preceding picture sources."""
+
+    def __init__(self, path):
+        super().__init__()
+        self.links = {}
+        self.images = []
+        self.href = None
+        self.sources = None
+        self.feed(path.read_text(encoding="utf-8"))
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "a":
+            self.href = attrs.get("href")
+        elif tag == "picture":
+            self.sources = []
+        elif tag == "source" and self.sources is not None:
+            self.sources.append((attrs.get("media"), attrs.get("srcset")))
+        elif tag == "img":
+            self.images.append((attrs, self.href, list(self.sources or [])))
+
+    def handle_endtag(self, tag):
+        if tag == "a":
+            self.href = None
+        elif tag == "picture":
+            self.sources = None
+
+    def handle_data(self, data):
+        if self.href and data.strip():
+            self.links[data.strip()] = self.href
+
+
+class TestPublicDocs(unittest.TestCase):
+    repo = "wscffaa/Claude-Gargantua"
+    workflow = "test-skill.yml"
+    assets = ".github/assets/"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.pages = {name: ReadmeHTML(REPO_ROOT / name) for name in ("README.md", "README.zh.md")}
+
+    def test_language_switch(self):
+        self.assertEqual(self.pages["README.md"].links.get("简体中文"), "README.zh.md")
+        self.assertEqual(self.pages["README.zh.md"].links.get("English"), "README.md")
+
+    def test_main_workflow_badge(self):
+        self.assertTrue((REPO_ROOT / ".github/workflows" / self.workflow).is_file())
+        workflow = f"https://github.com/{self.repo}/actions/workflows/{self.workflow}"
+        badge = f"/github/actions/workflow/status/{self.repo}/{self.workflow}"
+        for name, page in self.pages.items():
+            with self.subTest(page=name):
+                candidates = [(image, link, sources) for image, link, sources in page.images
+                              if re.search(r"\bCI\b", image.get("alt", ""), re.I)
+                              or "/actions/workflows/" in (link or "")]
+                self.assertEqual(len(candidates), 1)
+                image, link, sources = candidates[0]
+                self.assertFalse(sources)
+                self.assertNotIn("srcset", image)
+                self.assertEqual(link, workflow + "?query=branch%3Amain")
+                url = urlsplit(image["src"])
+                self.assertEqual((url.scheme, url.netloc, url.path), ("https", "img.shields.io", badge))
+                params = parse_qs(url.query, keep_blank_values=True)
+                self.assertEqual(params.get("branch"), ["main"])
+                self.assertEqual(params.get("style"), ["flat-square"])
+                self.assertEqual(params.get("label"), ["CI"])
+                self.assertIn("main", image["alt"])
+
+    def picture(self, page, stem):
+        matches = [(img, sources) for img, _, sources in page.images
+                   if img.get("src", "").startswith(self.assets + stem)]
+        self.assertEqual(len(matches), 1, stem)
+        image, sources = matches[0]
+        self.assertNotIn("srcset", image)
+        self.assertTrue(image.get("alt", "").strip(), stem)
+        return image, sources
+
+    def test_local_architecture_pictures(self):
+        for name, page in self.pages.items():
+            with self.subTest(page=name):
+                zh = name == "README.zh.md"
+                stem = "architecture-zh-" if zh else "architecture-"
+                image, sources = self.picture(page, "architecture-")
+                expected = [(f"(prefers-color-scheme: {theme})", f"{self.assets}{stem}{theme}.svg")
+                            for theme in ("dark", "light")]
+                self.assertCountEqual(sources, expected)
+                self.assertEqual(image["src"], expected[1][1])
+                self.assertEqual(bool(re.search(r"[\u4e00-\u9fff]", image["alt"])), zh)
+                backgrounds = set()
+                for _, src in sources:
+                    asset = REPO_ROOT / src
+                    self.assertTrue(asset.is_file() and not asset.is_symlink(), src)
+                    raw = asset.read_text(encoding="utf-8")
+                    self.assertNotRegex(raw.lower(), r"<!doctype|<!entity|<\?xml-stylesheet")
+                    root = ET.fromstring(raw)
+                    self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+                    self.assertEqual(root.get("{http://www.w3.org/XML/1998/namespace}lang"), "zh-CN" if zh else "en")
+                    self.assertEqual(root.get("role"), "img")
+                    canvas = root.find("{*}rect")
+                    self.assertIsNotNone(canvas, src)
+                    backgrounds.add(canvas.get("fill"))
+                    for tag in ("title", "desc"):
+                        element = root.find("{*}" + tag)
+                        self.assertIsNotNone(element, src)
+                        self.assertTrue((element.text or "").strip(), src)
+                        self.assertIn(element.get("id"), root.get("aria-labelledby", "").split())
+                    for node in root.iter():
+                        self.assertIn(node.tag.split("}")[-1], {
+                            "svg", "title", "desc", "g", "rect", "circle", "ellipse", "path", "text",
+                        })
+                        for key, value in node.attrib.items():
+                            self.assertNotRegex(key.lower().split("}")[-1], r"^(on|href|style)")
+                            self.assertNotRegex(value.lower(), r"url\s*\(|https?:|data:|javascript:")
+                self.assertEqual(len(backgrounds), 2, "Expected distinct light and dark backgrounds")
+
+    def test_audit_demo_static_fallback(self):
+        for name, page in self.pages.items():
+            with self.subTest(page=name):
+                image, sources = self.picture(page, "audit-demo")
+                self.assertEqual(sources, [("(prefers-reduced-motion: no-preference)", self.assets + "audit-demo.gif")])
+                self.assertEqual(image["src"], self.assets + "audit-demo.png")
+                poster = REPO_ROOT / image["src"]
+                self.assertTrue(poster.is_file() and not poster.is_symlink(), poster)
+                data = poster.read_bytes()
+                self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(data[-8:-4], b"IEND")
+                self.assertIn(b"IDAT", data)
+                self.assertNotIn(b"acTL", data[:data.index(b"IDAT")])
+
+    def test_conduct_reporting_and_attribution(self):
+        conduct = (REPO_ROOT / "CODE_OF_CONDUCT.md").read_text(encoding="utf-8")
+        self.assertIn("https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam", conduct)
+        self.assertNotRegex(conduct.lower(), r"security/advisories|security\s+advisor(?:y|ies)")
+        self.assertIn("https://www.contributor-covenant.org/version/2/1/code_of_conduct/", conduct)
+        self.assertIn("https://creativecommons.org/licenses/by/4.0/", conduct)
+        config = (REPO_ROOT / ".github/ISSUE_TEMPLATE/config.yml").read_text(encoding="utf-8")
+        self.assertIn(f"https://github.com/{self.repo}/security/policy", config)
+        self.assertIn(f"https://github.com/{self.repo}/blob/main/CODE_OF_CONDUCT.md", config)
+        self.assertNotIn("/security/advisories", config)
 
 
 if __name__ == "__main__":

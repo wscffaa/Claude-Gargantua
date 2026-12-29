@@ -6,7 +6,7 @@
   </picture>
 
   <p>
-    <a href="https://github.com/wscffaa/Claude-Gargantua/actions/workflows/test-skill.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/wscffaa/Claude-Gargantua/test-skill.yml?style=flat-square&amp;label=CI" /></a>
+    <a href="https://github.com/wscffaa/Claude-Gargantua/actions/workflows/test-skill.yml?query=branch%3Amain"><img alt="main 分支 CI" src="https://img.shields.io/github/actions/workflow/status/wscffaa/Claude-Gargantua/test-skill.yml?branch=main&amp;style=flat-square&amp;label=CI" /></a>
     <a href="https://github.com/wscffaa/Claude-Gargantua/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wscffaa/Claude-Gargantua?style=flat-square&amp;color=D97706&amp;label=release" /></a>
     <img alt="Platform: macOS Primary · iOS / Win CLI" src="https://img.shields.io/badge/platform-macOS%20Primary%20%C2%B7%20iOS%20%2F%20Win%20CLI-111827?style=flat-square&amp;logo=apple&amp;logoColor=white" />
     <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-475569?style=flat-square" /></a>
@@ -16,10 +16,10 @@
     <a href="README.md">English</a> | <strong>简体中文</strong>
   </p>
 
-  <h2>连光都逃不出去，真实 IP 也一样。</h2>
+  <h2>检查 Mac 上的 Claude 连接配置</h2>
 
   <p>
-    在 macOS 上，用同一套四层设计护住 Claude Desktop、Duet（Aibo）和 Code CLI，无需虚拟机——第 1 层在 Clash Party 和 FlClash 中二选一。<br />
+    使用 Clash Party 或 FlClash 时，检查 Claude Desktop、Duet（Aibo）和 Code CLI 的本地路由、CLI 设置与防火墙规则。<br />
     iPhone 可导入 Shadowrocket 规则，Windows 用户可试用社区 CLI 示例。
   </p>
 
@@ -41,7 +41,7 @@
 
 | 平台 | 支持级别 | 技术栈与入口 | 覆盖客户端 | 安全边界 |
 |---|---|---|---|---|
-| **macOS** | **主力方案** | 四层防护，代理客户端在 **Clash Party** 和 **FlClash** 中选一个 | Desktop、Duet（`Aibo`）、Code CLI | 节点失效就断网，绝不直连。LuLu 按应用拦截，`pf` 按 Anthropic 公布的网段拦截 |
+| **macOS** | **主力方案** | 四层防护，代理客户端在 **Clash Party** 和 **FlClash** 中选一个 | Desktop、Duet（`Aibo`）、Code CLI | 目标是在节点失效时阻止直连回落。LuLu 按应用拦截，`pf` 按 Anthropic 公布的网段拦截 |
 | **iPhone (iOS)** | **伴生方案（规则层）** | Shadowrocket 模板（`shadowrocket-iphone.conf`）+ 指南（`iphone-shadowrocket.md`） | Claude iOS、Claude Duet iOS | 规则层 fail-closed（`ipv6=false`、`block-quic=all-proxy`、`fallback->REJECT`）；iOS 无 LuLu 同级按应用断网开关 |
 | **Windows CLI** | **社区按需选用** | `examples/windows-cli/`（由 [@GHOSTAWOPS](https://github.com/GHOSTAWOPS) 贡献，sing-box AnyTLS `127.0.0.1:17896` + WFP 过滤器） | 仅原生 `claude.exe` | 仅提供源码；不含浏览器、MCP 与 WSL；由贡献者在 Windows 上验证 |
 
@@ -51,11 +51,21 @@
 
 ## 工作原理
 
-macOS 上只有一套四层设计。先选一个代理客户端。选 FlClash 时，再选 Claude Desktop 怎么走到专用端口，防火墙也就随之确定。
+macOS 方案分为四层。先选代理客户端，再按 Desktop 的连接方式选择防火墙。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/architecture-zh-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/architecture-zh-light.svg" />
+    <img alt="macOS 上的 Claude Desktop、Duet 和 Code CLI。单次审计检查本地监听、CLI 设置和适用的 LuLu 规则。配置变更后要重新检查并核对警告与遗漏。" src=".github/assets/architecture-zh-light.svg" width="520" />
+  </picture>
+</p>
+
+**逐项查看结果。** `--offline` 会跳过在线探测。即使总体为 `pass`，也可能有 `warn` 或 `skip`。`unverified` 表示仍需核验。单次检查不能保证持续防护。切换客户端、配置或网络后请重新检查。
 
 | 层级 | 作用 | 选 Clash Party | 选 FlClash |
 |---|---|---|---|
-| 1. 代理客户端 | 提供 `127.0.0.1:17896`，这是 Claude 唯一的出口。它从不回落到 `DIRECT`，并拒绝 Claude 的 UDP | 用覆写加入监听和规则 | 另起一个官方原版 `mihomo` 核心，再二选一：在 FlClash 里挂中继脚本（TUN），或使用本地 PAC 文件 |
+| 1. 代理客户端 | 提供专用监听 `127.0.0.1:17896`。模板拒绝匹配的 UDP 流量，专用组不含 `DIRECT` | 用覆写加入监听和规则 | 另起一个官方原版 `mihomo` 核心，再二选一：在 FlClash 里挂中继脚本（TUN），或使用本地 PAC 文件 |
 | 2. CLI 设置 | 在 `~/.claude/settings.json` 写入 6 个代理键，把 Claude Code 固定到这个端口 | 相同 | 相同 |
 | 3. 防火墙 | 拦下没走代理的直连 | LuLu，按应用拦截 | 走 TUN：`pf`，按网段拦截。走 PAC：LuLu，按应用拦截，`pf` 可选 |
 | 4. 审计 | 检查以上设置，不改任何东西，也不用 `sudo` | `audit_claude_ip.sh --client clash-party` | `audit_claude_ip.sh --client flclash` |
@@ -68,7 +78,7 @@ macOS 上只有一套四层设计。先选一个代理客户端。选 FlClash �
 |---|---|---|
 | Claude Desktop 怎么走到这个端口 | 本地 PAC 文件 | TUN（使用规则模式，且当前配置挂了中继脚本），或本地 PAC `http://127.0.0.1:10000/pac` |
 | 怎么选节点 | 独享主备，详见[探活失败行为](skills/claude-ip-shield/references/local-privacy.zh.md#dedicated-route-admission) | 初始为 `REJECT`。可在菜单栏启用专用备用链，也可以把节点逐个列出，[手动选线](skills/claude-ip-shield/references/flclash.md#choose-routes-by-hand) |
-| 防火墙拦什么 | 列出的 Claude 应用在代理之外的所有流量 | 走 TUN：只拦发往 Anthropic 公布网段的直连。走 PAC：与 Clash Party 相同的 LuLu 规则 |
+| 防火墙拦什么 | LuLu 规则覆盖的应用发起的非白名单连接 | 走 TUN：只拦发往 Anthropic 公布网段的直连。走 PAC：与 Clash Party 相同的 LuLu 规则 |
 | 是否需要 `sudo` | 不需要，但要在系统设置里批准 LuLu 扩展 | 装 `pf` 规则时需要；走 PAC + LuLu 时 `pf` 可选 |
 | 独立浏览器 | 没有 | 可选，一个固定走这个端口的 Chrome 配置 |
 | 测试情况 | 维护者在自己的 Mac 上验证过 | **维护者尚未在真机上验证。** 由 [@lucasmen9527](https://github.com/lucasmen9527) 贡献，本人日常使用 PAC + LuLu 方案的定制版；公开 CI 用模拟的节点和系统服务做自动测试 |
@@ -105,24 +115,6 @@ macOS 上只有一套四层设计。先选一个代理客户端。选 FlClash �
 <tr>
 <td width="46%" valign="middle">
 
-### 四层 Fail-Closed 隔离
-
-节点掉线或切换节点时，Claude 会直接断网，不会退回你的家庭宽带。
-
-[Clash Party 指南 →](skills/claude-ip-shield/references/architecture-and-layers.md) · [FlClash 指南 →](skills/claude-ip-shield/references/flclash.md)
-
-</td>
-<td width="54%">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/architecture-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/architecture-light.svg" />
-    <img alt="四层 fail-closed 防护架构" src=".github/assets/architecture-dark.svg" width="100%" />
-  </picture>
-</td>
-</tr>
-<tr>
-<td width="46%" valign="middle">
-
 ### 原生覆盖 macOS Claude 全家桶
 
 搭配 LuLu 时，按 Apple TeamID（`Q6L2SF6YDW`）管住 Claude Desktop、Claude Helper、Claude Duet（`Aibo`）与 Claude Code CLI，同时对 `ShipIt`、`chrome_crashpad_handler` 与两条目录兜底执行 `*:*` 阻断。使用 Clash Party PAC 时，给 GUI 应用单独放行 `127.0.0.1:10000` 可避免 `net::ERR_INVALID_HANDLE (-5)`。
@@ -141,15 +133,18 @@ macOS 上只有一套四层设计。先选一个代理客户端。选 FlClash �
 <tr>
 <td width="46%" valign="middle">
 
-### 30 秒只读审计
+### 如何解读审计结果
 
-`audit_claude_ip.sh` 会认出你用的客户端，只检查它需要的项目。不用 `sudo` 就看不到的内容，例如 `pf` 规则和 FlClash 当前的模式，会标为 `unverified`，不会算作通过。
+这段早期演示以 `unverified` 结束，原因是审计无法读取 LuLu 规则。请在 LuLu 界面核对。使用 FlClash 时还要单独确认当前模式和适用的 `pf` 规则。
 
-[校验清单 →](skills/claude-ip-shield/references/verification-and-false-positives.md)
+[校验清单 →](skills/claude-ip-shield/references/verification-and-false-positives.md) · [静态画面](.github/assets/audit-demo.png)
 
 </td>
 <td width="54%">
-  <img alt="Claude-Gargantua 只读终端审计演示" src=".github/assets/audit-demo.gif" width="100%" />
+  <picture>
+    <source media="(prefers-reduced-motion: no-preference)" srcset=".github/assets/audit-demo.gif" />
+    <img alt="离线审计示例。LuLu 规则未核验，在线探测跳过，退出码为 3。" src=".github/assets/audit-demo.png" width="100%" />
+  </picture>
 </td>
 </tr>
 </table>
@@ -182,7 +177,7 @@ macOS 上只有一套四层设计。先选一个代理客户端。选 FlClash �
 
 ## 快速开始
 
-请先读 [SAFETY.zh.md](SAFETY.zh.md)，里面列出了安装可能改动的每个文件。
+先读 [SAFETY.zh.md](SAFETY.zh.md)。仅在获准管理的设备和网络上使用，遵守服务访问限制。批准改动前请逐项审阅内容和回滚步骤。
 
 ### 1. 安装 Skill
 
@@ -201,13 +196,13 @@ npx skills add wscffaa/Claude-Gargantua
 
 ### 2. 先审计，再安装
 
-让 Agent 帮你配置 Claude IP 防护，或者直接粘贴下面的提示词。它会先做只读审计，判断不出你用哪个客户端时才问你；改动前先备份，每次改动都征得你同意。
+下面的提示词从审阅方案开始。请将本机报告留在本地，分别确认安装、在线探测和配置改动。
 
 <details>
 <summary>复制给 AI Agent 的引导提示词</summary>
 
 ```text
-Install wscffaa/Claude-Gargantua, run skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline first (read-only), detect whether this Mac uses Clash Party or FlClash (ask me only if both or neither are installed, and pass --client explicitly afterward when both are installed or after switching), summarize gaps across Layer 1 (127.0.0.1:17896), Layer 2 (~/.claude/settings.json), and Layer 3 (LuLu for Clash Party or pf for FlClash), and walk me through setup with explicit confirmation before any change.
+请和我一起审阅 wscffaa/Claude-Gargantua 与 SAFETY.zh.md。安装或检查本地文件前先征得同意。先做只读离线审计（skills/claude-ip-shield/scripts/audit_claude_ip.sh --offline）。客户端或 Desktop 连接方式不明确时请先确认。仅汇总检查项名称与状态，包括跳过和未核验项。解释对监听、CLI 设置和防火墙的拟议改动、备份及回滚方式。每次改动或在线探测前单独征得批准。
 ```
 
 </details>
@@ -222,14 +217,16 @@ Install wscffaa/Claude-Gargantua, run skills/claude-ip-shield/scripts/audit_clau
 
 ### 3. 验证
 
-去掉 `--offline` 再跑一次审计，并用 `--client clash-party` 或 `--client flclash` 指明客户端。然后用走 Claude 线路的浏览器打开 [ip.net.coffee/claude](https://ip.net.coffee/claude/)。用 FlClash 时请用 `Claude Browser.app`，因为日常浏览器走的是另一个出口。最后让线路不可用，确认 Claude 确实连不上。完整步骤见[校验清单](skills/claude-ip-shield/references/verification-and-false-positives.md)。
+先核对离线结果。去掉 `--offline` 后，审计可能获取 PAC 文件并访问外部服务。仅在获准的隔离测试环境中进行在线验证，明确指定客户端并按[校验清单](skills/claude-ip-shield/references/verification-and-false-positives.md)操作。必要检查失败或仍未核验时请暂停。
 
 ### 4. 撤销
 
-每一层都可以单独撤掉，步骤见 [Clash Party](skills/claude-ip-shield/references/rollback-and-troubleshooting.md) 或 [FlClash](skills/claude-ip-shield/references/flclash.md#roll-back) 的回滚说明。
+先退出相关应用并核对共享设置，步骤见 [Clash Party](skills/claude-ip-shield/references/rollback-and-troubleshooting.md) 或 [FlClash](skills/claude-ip-shield/references/flclash.md#roll-back) 的回滚说明。
 
 <details>
 <summary>脱敏输出样例与 <code>--json</code> 格式</summary>
+
+离线审计输出节选示意。实际项目和计数随客户端及本地文件而变。
 
 ```text
 claude-ip-shield audit (client=clash-party, reason=clash_party_app_present, port=17896, pacPort=10000, offline=true)
@@ -247,7 +244,6 @@ claude-ip-shield audit (client=clash-party, reason=clash_party_app_present, port
   [SKIP      ] probe_claude_trace: Skipped in --offline mode
   [SKIP      ] probe_anthropic_api: Skipped in --offline mode
   [SKIP      ] probe_siftscience: Skipped in --offline mode
-Overall: UNVERIFIED (pass=8 warn=0 unverified=1 fail=0 skip=5)
 ```
 
 传入 `--json` 可输出紧凑结构化 JSON（`schemaVersion: 1`，含 `client` 与 `clientReason`）。退出码：`0` 通过、`1` 失败、`2` 参数错误、`3` 待人工核验。
@@ -262,7 +258,7 @@ Overall: UNVERIFIED (pass=8 warn=0 unverified=1 fail=0 skip=5)
 | Claude Code CLI | 两者都要 | `brew install --cask claude-code` | [claude.com/product/claude-code](https://claude.com/product/claude-code) |
 | Clash Party | Clash Party | `brew install --cask clash-party` | [mihomo-party-org/clash-party](https://github.com/mihomo-party-org/clash-party/releases) |
 | LuLu 防火墙（v4.6.0+） | Clash Party，或走 PAC 的 FlClash | `brew install --cask lulu` | [objective-see.org/products/lulu.html](https://objective-see.org/products/lulu.html) |
-| FlClash | FlClash | 下载安装包 | [chen08209/FlClash](https://github.com/chen08209/FlClash/releases) |
+| FlClash | FlClash | 下载安装包 | [concord-net/FlClash](https://github.com/concord-net/FlClash/releases) |
 | `mihomo` 与 Xcode CLT（`swiftc`） | FlClash | `brew install mihomo` / `xcode-select --install` | [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) |
 
 可选的第三方诊断工具：`npx claude-leak-check`（[Ajax-1/claude-leak-check](https://github.com/Ajax-1/claude-leak-check)）。
@@ -271,7 +267,7 @@ Overall: UNVERIFIED (pass=8 warn=0 unverified=1 fail=0 skip=5)
 
 | 工具 | 适用范围与隔离路线 | 核心定位 | 能否搭配使用？ |
 |---|---|---|---|
-| `Claude-Gargantua`（本仓库） | macOS 主力（Clash Party 或 FlClash，免虚拟机）· iOS 规则层伴生 · Windows CLI 社区示例 | 四层 fail-closed 加固、30 秒只读审计与逐层回滚 | 核心原生 macOS 护盾 |
+| `Claude-Gargantua`（本仓库） | macOS 主力（Clash Party 或 FlClash，免虚拟机）· iOS 规则层伴生 · Windows CLI 社区示例 | 四层 fail-closed 加固、只读审计与逐层回滚 | 核心原生 macOS 护盾 |
 | [Lee-xeo/Claude-Cage](https://github.com/Lee-xeo/Claude-Cage) | 跨平台（macOS/Linux/Windows）· Debian 13 虚拟机 | 虚拟机隔离沙箱与多账号工作台 | 互补：需要 VM 隔离选 Claude-Cage，macOS 原生免虚拟机选本仓库 |
 | [Ajax-1/claude-leak-check](https://github.com/Ajax-1/claude-leak-check) | macOS + 基础 Windows | 本地只读诊断与 HTML 报告 | 可以：加固后用于复检出口 |
 | [cso1z/claude-ip-guard](https://github.com/cso1z/claude-ip-guard) | Claude Code CLI Hook | 会话启动和提交提示词前查 IP | 可选：不管理代理或系统防火墙 |
@@ -306,7 +302,7 @@ Overall: UNVERIFIED (pass=8 warn=0 unverified=1 fail=0 skip=5)
 <details>
 <summary>安全护栏、诊断细节与 <code>claude remote-control</code></summary>
 
-所有流程都从只读 `audit_claude_ip.sh` 开始，写前先备份并征得确认；LuLu 的系统扩展始终由人工批准。Clash Party 的 `mihomo` 以 `root` 运行，非 root `lsof` 看不到 `17896`，请改用 `netstat -an -p tcp | grep 17896`。需要用 `claude remote-control` 时，关闭非必要流量或功能开关的变量（`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`、`CLAUDE_CODE_DISABLE_FEATURE_FLAGS`、`DISABLE_GROWTHBOOK`）以及非 Anthropic 的 `ANTHROPIC_BASE_URL` 会让它不可用；`DISABLE_TELEMETRY`/`DO_NOT_TRACK` 的版本与 Trusted Devices 条件见 [remote-control 说明](skills/claude-ip-shield/references/architecture-and-layers.md#claude-remote-control-trade-off)。详见 [SAFETY.zh.md](SAFETY.zh.md)。
+请先做只读审计，备份设置并逐项确认改动。LuLu 网络扩展须由用户本人批准。Clash Party 的 `mihomo` 以 `root` 运行，非 root `lsof` 看不到 `17896`，请改用 `netstat -an -p tcp | grep 17896`。需要用 `claude remote-control` 时，关闭非必要流量或功能开关的变量（`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`、`CLAUDE_CODE_DISABLE_FEATURE_FLAGS`、`DISABLE_GROWTHBOOK`）以及非 Anthropic 的 `ANTHROPIC_BASE_URL` 会让它不可用；`DISABLE_TELEMETRY`/`DO_NOT_TRACK` 的版本与 Trusted Devices 条件见 [remote-control 说明](skills/claude-ip-shield/references/architecture-and-layers.md#claude-remote-control-trade-off)。详见 [SAFETY.zh.md](SAFETY.zh.md)。
 
 </details>
 
@@ -322,12 +318,12 @@ iOS 端提供 [shadowrocket-iphone.conf](skills/claude-ip-shield/templates/shado
 ## 社区与支持
 
 - 运行边界与回滚：[SAFETY.zh.md](SAFETY.zh.md)
-- 私密漏洞报告：[SECURITY.md](SECURITY.md)
+- 如怀疑存在漏洞，披露细节前请先读 [SECURITY.md](SECURITY.md)。
 - 版本变更：[CHANGELOG.md](CHANGELOG.md)
-- 参与贡献与讨论：[CONTRIBUTING.md](https://github.com/wscffaa/Claude-Gargantua/blob/main/CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [GitHub Discussions](https://github.com/wscffaa/Claude-Gargantua/discussions)
+- 参与贡献与讨论：[CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [GitHub Discussions](https://github.com/wscffaa/Claude-Gargantua/discussions)
 
 ## 许可
 
-[MIT](LICENSE)
+[MIT](LICENSE) · [第三方及素材说明](THIRD_PARTY_NOTICES.md)
 
 本仓库提供通用配置模板、只读审计工具以及可选的 FlClash 安装与防火墙脚本；使用者须自行遵守相关服务条款与本地网络策略。

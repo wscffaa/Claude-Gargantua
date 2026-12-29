@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 472" width="480" height="472"
+     role="img" aria-labelledby="title desc" xml:lang="zh-CN"
+     font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif" font-size="21" fill="#F0F6FC">
+  <title id="title">macOS 上的 Claude · 单次审计</title>
+  <desc id="desc">Desktop、Duet 和 Code CLI 共用本机配置。审计根据 Clash Party 或 FlClash 检查监听、CLI 设置与适用的 LuLu 规则。留意警告和证据缺口，配置改动后重新检查。</desc>
+  <rect width="480" height="472" rx="22" fill="#0E1725"/>
+  <g transform="translate(43 38)">
+    <circle r="13" fill="#F0F6FC"/>
+    <ellipse rx="24" ry="6" transform="rotate(-20)" fill="none" stroke="#FFC078" stroke-width="3"/>
+  </g>
+  <text x="82" y="46" font-size="24" font-weight="bold">macOS 上的 Claude · 单次审计</text>
+
+  <rect x="18" y="72" width="444" height="92" rx="14" fill="#19293B" stroke="#49647F"/>
+  <rect x="18" y="184" width="444" height="132" rx="14" fill="#19293B" stroke="#49647F"/>
+  <rect x="18" y="336" width="444" height="118" rx="14" fill="#0C413F"/>
+  <path d="M54 125V180m-6-7 6 7 6-7m-6 69v90m-6-7 6 7 6-7" fill="none" stroke="#68E3CE" stroke-width="3" stroke-linejoin="round"/>
+
+  <circle cx="54" cy="106" r="21" fill="#492F21"/>
+  <path d="M42 97h24v15H42z M48 117h12m-6-5v5" fill="none" stroke="#FFC078" stroke-width="2.5" stroke-linejoin="round"/>
+  <text x="90" y="111" font-size="23" font-weight="bold">Claude 客户端</text>
+  <text x="90" y="142" fill="#CBDAEA">Desktop · Duet · Code CLI</text>
+
+  <circle cx="54" cy="222" r="21" fill="#492F21"/>
+  <g fill="none" stroke="#FFC078" stroke-width="2.5">
+    <circle cx="51" cy="219" r="8"/>
+    <path d="m57 225 8 8"/>
+  </g>
+  <text x="90" y="221" font-size="23" font-weight="bold">只读检查本机配置</text>
+  <text x="90" y="250" fill="#CBDAEA">Clash Party / FlClash</text>
+  <text x="90" y="277" fill="#CBDAEA">本地监听 · CLI 设置</text>
+  <text x="90" y="304" fill="#CBDAEA">适用时检查 LuLu 规则</text>
+
+  <circle cx="54" cy="373" r="20" fill="none" stroke="#68E3CE" stroke-width="2.5"/>
+  <path d="M54 361v12l9 5" fill="none" stroke="#68E3CE" stroke-width="3" stroke-linecap="round"/>
+  <text x="90" y="379" font-size="23" font-weight="bold" fill="#68E3CE">结果只反映本次检查</text>
+  <text x="90" y="409">查看警告、跳过和未核验项。</text>
+  <text x="90" y="437">配置变更后重新检查。</text>
+</svg>
