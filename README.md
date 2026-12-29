@@ -66,7 +66,7 @@ Keep the client you already use. If you use neither, take Clash Party: the maint
 
 | | Clash Party | FlClash |
 |---|---|---|
-| How Claude Desktop reaches the port | Local PAC file | Either TUN, only in rule mode with the relay script attached to the active profile, or a local PAC file |
+| How Claude Desktop reaches the port | Local PAC file | TUN in rule mode with the relay script attached to the active profile, or the local PAC at `http://127.0.0.1:10000/pac` |
 | Choosing a node | Dedicated primary and backup with [probe failure behavior](skills/claude-ip-shield/references/local-privacy.md#dedicated-route-admission) | Starts at `REJECT`. From the menu bar, enable dedicated failover, or list your nodes separately and [pick each one by hand](skills/claude-ip-shield/references/flclash.md#choose-routes-by-hand) |
 | What the firewall blocks | Everything the listed Claude apps send outside the proxy | With TUN: direct traffic to Anthropic's published address ranges only. With PAC: the same LuLu rules as Clash Party |
 | `sudo` | Not needed; you approve the LuLu extension in System Settings | Needed for the `pf` rules, which are optional with PAC and LuLu |
@@ -79,10 +79,12 @@ Keep the client you already use. If you use neither, take Clash Party: the maint
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/claude-route-route-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/claude-route-route-light.png" />
     <img alt="Claude Route menu with a route selected" src=".github/assets/claude-route-route-light.png" width="320" />
   </picture>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/claude-route-blocked-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/claude-route-blocked-light.png" />
     <img alt="Claude Route menu while Claude is blocked" src=".github/assets/claude-route-blocked-light.png" width="320" />
   </picture>
 </p>
@@ -287,7 +289,8 @@ Only one program can own `127.0.0.1:17896`, and the old protection must stay up 
 2. Prepare the new client's configuration.
 3. Stop the old client's part, then run `bash skills/claude-ip-shield/flclash/setup.sh check` to confirm that the port is free.
    - **Leaving Clash Party:** turn off its `17896` listener and PAC, and, if you will use TUN, disable the strict LuLu rules for Claude Desktop.
-   - **Leaving FlClash:** run `bash skills/claude-ip-shield/flclash/setup.sh uninstall`, detach the relay script or remove the PAC service first, and remove the `pf` rules if you no longer want them.
+   - **Leaving FlClash with PAC:** turn off Automatic Proxy Configuration on each configured macOS network service. Run `bash skills/claude-ip-shield/flclash/setup.sh pac-remove`, then `bash skills/claude-ip-shield/flclash/setup.sh uninstall`. Remove the Claude LuLu rules last and remove the `pf` rules if you no longer need them.
+   - **Leaving FlClash with TUN:** run `bash skills/claude-ip-shield/flclash/setup.sh uninstall`, detach the relay script, and remove the `pf` rules if you no longer need them.
 4. Set up the new client and run the audit with `--client`.
 5. Reopen the Claude apps once the audit reports no failures and the manual checks pass. If a step fails, keep them closed.
 

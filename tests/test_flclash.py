@@ -6,13 +6,13 @@ settings, and firewall are never touched. Tests that start services or bind
 fixed port 17896 require FLCLASH_LIVE_PORT_TESTS=1 (set only on GitHub-hosted CI).
 """
 import http.client
-import http.client
 import http.server
 import importlib.util
 import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -270,7 +270,7 @@ class Core:
     SENTINEL = "192.0.2.1"
 
     def __init__(self, text, port, timeout=15.0):
-        self.dir = Path(tempfile.mkdtemp(dir="/tmp", prefix="egress-"))
+        self.dir = Path(tempfile.mkdtemp(prefix="egress-"))
         (self.dir / "c.yaml").write_text(text, encoding="utf-8")
         self.log = (self.dir / "log").open("w")
         self.proc = subprocess.Popen([MIHOMO, "-d", str(self.dir), "-f", str(self.dir / "c.yaml")],
@@ -624,7 +624,7 @@ class Routing(unittest.TestCase):
         })
 
 
-def run_functions(script, body, home, shell="/bin/bash"):
+def run_functions(script, body, home, shell="/bin/bash", extra_env=None):
     """Load the definitions of a script without its command dispatch, then run body with HOME set to a test directory."""
     text = (HERE / script).read_text(encoding="utf-8")
     definitions, dispatch, _ = text.partition('\ncase "${1:-}" in\n')
@@ -632,8 +632,8 @@ def run_functions(script, body, home, shell="/bin/bash"):
     with tempfile.NamedTemporaryFile("w", suffix=".sh") as harness:
         harness.write(f"{definitions}\nsrc='{HERE}'\n{body}\n")
         harness.flush()
-        return subprocess.run([shell, harness.name], env={"HOME": str(home), "PATH": os.environ["PATH"]},
-                              capture_output=True, text=True)
+        env = {**os.environ, "HOME": str(home), **(extra_env or {})}
+        return subprocess.run([shell, harness.name], env=env, capture_output=True, text=True, timeout=30)
 
 
 class SetupValidationAndSettings(unittest.TestCase):
@@ -900,13 +900,14 @@ esac
 """
 
     def setUp(self):
-        self.home = Path(tempfile.mkdtemp(dir="/tmp", prefix="egress-"))
+        self.home = Path(tempfile.mkdtemp(prefix="egress-"))
         self.children = []
         self.addCleanup(self._cleanup_services)
         (self.home / "bin").mkdir()
         self.stub("launchctl", self.STUB)
         self.stub("nc", "#!/bin/sh\nexit ${NC_EXIT:-1}\n")
         self.set_system_pac("")
+        self.stub("networksetup", "#!/bin/sh\necho 'An asterisk (*) denotes that a network service is disabled.'\n")
         self.stub("ipconfig", "#!/bin/sh\n[ \"$2\" = en0 ]\n")
         self.env = {
             "HOME": str(self.home),
@@ -941,7 +942,8 @@ esac
         path.chmod(0o755)
 
     def set_system_pac(self, url):
-        self.stub("scutil", f"#!/bin/sh\necho '  ProxyAutoConfigURLString : {url}'\n")
+        flag = int(bool(url))
+        self.stub("scutil", f"#!/bin/sh\nprintf '<dictionary> {{\n  ProxyAutoConfigEnable : {flag}\n  ProxyAutoConfigURLString : {url}\n}}\n'\n")
 
     def stub_listener(self, pid):
         """Make lsof report one listener on 127.0.0.1:17896."""
@@ -1137,7 +1139,8 @@ esac
             done = self.run_setup("pac-install")
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         pac = (self.config.parent / "claude.pac").read_text()
-        self.assertIn('var MIXED_PORT = "7890"', pac)
+        self.assertIn('var MIXED_PORT = "7890";', pac)
+        self.assertIn("return DEFAULT_PROXY;", pac)
         self.assertIn("127.0.0.1:17896", pac)
 
         # Removing the PAC file while macOS uses it would send Claude Desktop out directly.
@@ -1186,7 +1189,228 @@ esac
         self.assertEqual(route("--select", "REJECT").stdout.strip(), "REJECT")
 
 
+class PacSetup(unittest.TestCase):
+    """PAC lifecycle with synthetic system settings, launchd and readiness."""
+
+    PAC = "local.claude-egress.pac"
+    CORE = "local.claude-egress.core"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.bin = self.home / "bin"
+        self.bin.mkdir()
+        self.env = {"HOME": str(self.home), "PATH": f"{self.bin}:{os.environ['PATH']}"}
+        self.state = self.home / ".config/claude-egress"
+        self.state.mkdir(parents=True)
+        self.agents = self.home / "Library/LaunchAgents"
+        self.agents.mkdir(parents=True)
+        self.pac_file = self.state / "claude.pac"
+        self.server = self.state / "pac_server.py"
+        self.plist = self.agents / f"{self.PAC}.plist"
+        self.loaded = self.home / "loaded"
+        self.events = self.home / "service-events"
+        self.stub("scutil", "printf '<dictionary> {\n}\n'\n")
+        self.stub("networksetup", "echo 'An asterisk (*) denotes that a network service is disabled.'\n")
+        self.stub("nc", "exit 1\n")
+        self.stub("launchctl", """
+case "$1" in
+  print) [ -f "$HOME/loaded" ] && exit 0; exit 113 ;;
+  bootout) echo "bootout $2" >> "$HOME/service-events"; rm -f "$HOME/loaded" ;;
+  bootstrap)
+    if grep -q '<string>OLD</string>' "$3"; then
+      echo 'bootstrap OLD' >> "$HOME/service-events"
+      echo OLD > "$HOME/loaded"
+    else
+      echo 'bootstrap new' >> "$HOME/service-events"
+      [ "${FAIL_BOOTSTRAP:-}" != 1 ] || exit 1
+      echo new > "$HOME/loaded"
+      if [ "${INTERRUPT_INSTALL:-}" = 1 ]; then kill -TERM "$PPID"; fi
+    fi
+    ;;
+esac
+""")
+        self.stub("curl", """
+for url; do :; done
+[ "$url" = 'http://127.0.0.1:10000/pac' ] || exit 94
+[ -f "$HOME/loaded" ] || exit 1
+if [ "${FAIL_READY:-}" = 1 ] && grep -qx new "$HOME/loaded"; then exit 22; fi
+cat "$HOME/.config/claude-egress/claude.pac"
+""")
+
+    def stub(self, command, body):
+        path = self.bin / command
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(0o755)
+
+    def prior_install(self):
+        self.pac_file.write_bytes(b"old PAC bytes\n")
+        self.server.write_bytes(b"old server bytes\n")
+        self.plist.write_bytes(plistlib.dumps({
+            "Label": self.PAC,
+            "ProgramArguments": ["/usr/bin/python3", str(self.server)],
+            "Marker": "OLD",
+        }))
+        self.loaded.write_text("OLD\n")
+        return [path.read_bytes() for path in (self.pac_file, self.server, self.plist)]
+
+    def setup_command(self, action):
+        return subprocess.run(["/bin/bash", str(HERE / "setup.sh"), action],
+                              env={**os.environ, **self.env}, capture_output=True, text=True, timeout=30)
+
+    def install(self, *ports, **extra_env):
+        call = shlex.join(["pac_install", *ports])
+        return run_functions("setup.sh", f"core_ready() {{ :; }}\nsleep() {{ :; }}\n{call}",
+                             self.home, extra_env={**self.env, **extra_env})
+
+    def test_pac_remove_keeps_installation_when_scutil_is_unverifiable(self):
+        before = self.prior_install()
+        for response in ("exit 1", "exit 0", "echo 'unexpected proxy output'"):
+            with self.subTest(response=response):
+                self.stub("scutil", response + "\n")
+                result = self.setup_command("pac-remove")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("could not verify", result.stderr)
+                self.assertEqual([path.read_bytes() for path in (self.pac_file, self.server, self.plist)], before)
+                self.assertFalse(self.events.exists())
+                self.assertEqual(self.loaded.read_text(), "OLD\n")
+
+    def test_uninstall_refuses_local_pac_even_without_its_plist(self):
+        self.prior_install()
+        self.plist.unlink()
+        for pac_path in ("/pac", "/claude.pac"):
+            with self.subTest(pac_path=pac_path):
+                self.stub("scutil", f"""
+printf '<dictionary> {{\n  ProxyAutoConfigEnable : 1\n  ProxyAutoConfigURLString : http://127.0.0.1:10000{pac_path}\n}}\n'
+""")
+                result = self.setup_command("uninstall")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("still uses", result.stderr)
+                self.assertTrue(self.pac_file.exists())
+                self.assertFalse(self.events.exists())
+
+    def test_pac_remove_checks_secondary_service_and_query_errors(self):
+        self.prior_install()
+        for output, reason in (
+            ("printf 'URL: http://localhost:10000/claude.pac\nEnabled: Yes\n'", "still uses"),
+            ("exit 1", "could not verify"),
+        ):
+            with self.subTest(reason=reason):
+                self.stub("networksetup", """
+case "$1:$2" in
+  -listallnetworkservices:) printf 'An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n*USB Ethernet\n' ;;
+  -getautoproxyurl:Wi-Fi) printf 'URL: (null)\nEnabled: No\n' ;;
+  '-getautoproxyurl:USB Ethernet') """ + output + """ ;;
+  *) exit 2 ;;
+esac
+""")
+                result = self.setup_command("pac-remove")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(reason, result.stderr)
+                self.assertTrue(self.pac_file.exists())
+                self.assertFalse(self.events.exists())
+
+    def test_pac_remove_accepts_a_disabled_saved_pac(self):
+        self.prior_install()
+        self.stub("networksetup", """
+case "$1" in
+  -listallnetworkservices) printf 'An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n' ;;
+  -getautoproxyurl) printf 'URL: http://localhost:10000/claude.pac\nEnabled: No\n' ;;
+esac
+""")
+        result = self.setup_command("pac-remove")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.loaded.exists())
+        self.assertFalse(any(path.exists() for path in (self.pac_file, self.server, self.plist)))
+
+    def test_pac_install_refuses_symlinks_without_replacing_their_targets(self):
+        target = self.home / "user-file"
+        target.write_bytes(b"keep these bytes")
+        for path in (self.pac_file, self.server, self.plist):
+            with self.subTest(path=path.name):
+                path.symlink_to(target)
+                result = self.install()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("symlink", result.stderr)
+                self.assertTrue(path.is_symlink())
+                self.assertEqual(target.read_bytes(), b"keep these bytes")
+                self.assertFalse(self.events.exists())
+                path.unlink()
+
+    def test_failed_reinstall_restores_previous_pac_files_and_service(self):
+        for failure in ("FAIL_BOOTSTRAP", "FAIL_READY", "INTERRUPT_INSTALL"):
+            with self.subTest(failure=failure):
+                before = self.prior_install()
+                self.events.unlink(missing_ok=True)
+                result = self.install("7893", **{failure: "1"})
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("PAC rollback restored", result.stderr)
+                self.assertEqual([path.read_bytes() for path in (self.pac_file, self.server, self.plist)], before)
+                self.assertEqual(self.loaded.read_text(), "OLD\n")
+                self.assertEqual(self.events.read_text().splitlines()[-3], "bootstrap new")
+                self.assertEqual(self.events.read_text().splitlines()[-1], "bootstrap OLD")
+                self.assertFalse(list(self.state.glob(".pac-install.*")) or list(self.agents.glob(".pac-install.*")))
+
+    def test_pac_install_serves_default_and_custom_mixed_ports_on_canonical_url(self):
+        evaluate = """
+const vm = require('node:vm');
+const context = vm.createContext({});
+vm.runInContext(require('node:fs').readFileSync(process.argv[1], 'utf8'), context);
+console.log(vm.runInContext('JSON.stringify([' +
+  'FindProxyForURL("https://localhost/", "localhost"),' +
+  'FindProxyForURL("https://127.0.0.1/", "127.0.0.1"),' +
+  'FindProxyForURL("https://10.0.0.1/", "10.0.0.1"),' +
+  'FindProxyForURL("https://claude.ai/", "claude.ai"),' +
+  'FindProxyForURL("https://api.anthropic.com/", "api.anthropic.com"),' +
+  'FindProxyForURL("https://example.com/", "example.com")])', context));
+"""
+        for args, port in (((), 7890), (("7893",), 7893)):
+            with self.subTest(port=port):
+                result = self.install(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("http://127.0.0.1:10000/pac", result.stdout)
+                self.assertIn(f"mixed port {port}", result.stdout)
+                self.assertEqual(self.loaded.read_text(), "new\n")
+                self.assertEqual(plistlib.loads(self.plist.read_bytes())["Label"], self.PAC)
+                proc = subprocess.run(["node", "-e", evaluate, str(self.pac_file)],
+                                      capture_output=True, text=True, timeout=5)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(json.loads(proc.stdout), [
+                    "DIRECT", "DIRECT", "DIRECT",
+                    "PROXY 127.0.0.1:17896", "PROXY 127.0.0.1:17896",
+                    f"PROXY 127.0.0.1:{port}; SOCKS5 127.0.0.1:{port}; DIRECT",
+                ])
+
+    def test_pac_install_rejects_invalid_and_reserved_mixed_ports(self):
+        before = self.prior_install()
+        for args in (("",), ("0",), ("07890",), ("7.89",), ("65536",), ("10000",), ("17896",), ("7890", "7893")):
+            with self.subTest(args=args):
+                result = self.install(*args)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertFalse(self.events.exists())
+                self.assertEqual([path.read_bytes() for path in (self.pac_file, self.server, self.plist)], before)
+
+
 class PacServer(unittest.TestCase):
+    def test_refuses_unsafe_pac_inputs_before_binding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dir_path = Path(tmp)
+            script = shutil.copyfile(HERE / "pac_server.py", dir_path / "pac_server.py")
+            pac = dir_path / "claude.pac"
+            target = dir_path / "target.pac"
+            target.write_bytes(b"PAC")
+            for create in (lambda: pac.symlink_to(target), lambda: os.mkfifo(pac), pac.mkdir):
+                with self.subTest(create=create):
+                    create()
+                    result = subprocess.run([sys.executable, script], capture_output=True, text=True, timeout=4)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Unable to read claude.pac", result.stderr)
+                    if pac.is_dir() and not pac.is_symlink():
+                        pac.rmdir()
+                    else:
+                        pac.unlink()
+
     def test_serves_only_the_pac_file_to_its_own_address(self):
         spec = importlib.util.spec_from_file_location("pac_server", HERE / "pac_server.py")
         module = importlib.util.module_from_spec(spec)
@@ -1207,7 +1431,8 @@ class PacServer(unittest.TestCase):
 
         own = f"127.0.0.1:{port}"
         self.assertEqual(get("/pac", own), (200, "application/x-ns-proxy-autoconfig", b"PAC"))
-        self.assertEqual(get("/claude.pac", own)[0], 404)
+        self.assertEqual(get("/claude.pac", own), (200, "application/x-ns-proxy-autoconfig", b"PAC"))
+        self.assertEqual(get("/other.pac", own)[0], 404)
         self.assertEqual(get("/pac", "rebound.example")[0], 404)
 
 

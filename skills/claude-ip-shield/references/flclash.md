@@ -61,9 +61,9 @@ Run the commands from the Skill directory (`skills/claude-ip-shield/`). If Clash
 
 ### PAC and LuLu
 
-Do this after step 5, once you have picked a route. The PAC file is the [Clash Party template](../templates/clash-party.pac), so the LuLu rules are the same too.
+Do this after step 5, once you have picked a route. The installer uses the [Clash Party template](../templates/clash-party.pac) and the same LuLu rules. Loopback and private addresses use DIRECT. Protected hosts use the dedicated core. Other public hosts use the FlClash mixed port with a DIRECT fallback.
 
-1. Run `bash flclash/setup.sh pac-install`. Add FlClash's mixed port if it is not `7890`, for example `pac-install 7893`. This installs the LaunchAgent `local.claude-egress.pac` and changes no proxy setting.
+1. Run `bash flclash/setup.sh pac-install`. Add FlClash's mixed port if it differs from `7890`, for example `pac-install 7893`. This installs the LaunchAgent `local.claude-egress.pac` and changes no proxy setting.
 2. Quit Claude Desktop. Configure LuLu from [lulu-rules.template.json](../templates/lulu-rules.template.json), as in the [LuLu guide](architecture-and-layers.md). **Do not skip this.** If the PAC file cannot be loaded, macOS connects directly, and only LuLu then stops the Claude apps.
 3. Turn off **System Proxy** in FlClash. It would replace the PAC setting. TUN can stay on.
 4. Point each network service you use at the PAC file, after noting the current value:
@@ -71,7 +71,7 @@ Do this after step 5, once you have picked a route. The PAC file is the [Clash P
    networksetup -getautoproxyurl Wi-Fi
    networksetup -setautoproxyurl Wi-Fi http://127.0.0.1:10000/pac
    ```
-5. Run `./scripts/audit_claude_ip.sh --client flclash`. It finds the PAC service and checks the PAC file and the LuLu rules. Use `--desktop-path pac` and `--pac-port` if you serve the PAC file yourself.
+5. Run `./scripts/audit_claude_ip.sh --client flclash --desktop-path pac`. It checks the system PAC, the PAC service, the LuLu rules, and the Claude Desktop log. Install Node.js to verify the PAC's routing decisions. If you serve the PAC file yourself, also pass its URL with `--pac-url` and specify `--pac-port` when it differs from `10000`.
 
 LuLu covers only the Claude apps. Another program, such as your everyday browser or a script, can still connect directly when FlClash is off. Add `pf` if that matters to you.
 
@@ -133,7 +133,7 @@ Only one program can own the port, and the old protection must stay up until eve
 
 ## Roll back
 
-With PAC, first quit the Claude apps, restore the automatic proxy setting you noted, and run `bash flclash/setup.sh pac-remove`. It refuses to run while macOS still uses the PAC file, and `uninstall` refuses to run before it. Remove the LuLu rules last.
+With PAC, first quit the Claude apps and turn off Automatic Proxy Configuration on each configured macOS network service. Run `bash flclash/setup.sh pac-remove` and confirm exit `0` before continuing. Both `pac-remove` and `uninstall` refuse if the local PAC is in use or the proxy settings cannot be verified. Remove the LuLu rules last.
 
 ```sh
 bash flclash/setup.sh uninstall

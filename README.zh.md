@@ -66,7 +66,7 @@ macOS 上只有一套四层设计。先选一个代理客户端。选 FlClash �
 
 | | Clash Party | FlClash |
 |---|---|---|
-| Claude Desktop 怎么走到这个端口 | 本地 PAC 文件 | 二选一：TUN（必须处于规则模式，且当前配置挂了中继脚本），或本地 PAC 文件 |
+| Claude Desktop 怎么走到这个端口 | 本地 PAC 文件 | TUN（使用规则模式，且当前配置挂了中继脚本），或本地 PAC `http://127.0.0.1:10000/pac` |
 | 怎么选节点 | 独享主备，详见[探活失败行为](skills/claude-ip-shield/references/local-privacy.zh.md#dedicated-route-admission) | 初始为 `REJECT`。可在菜单栏启用专用备用链，也可以把节点逐个列出，[手动选线](skills/claude-ip-shield/references/flclash.md#choose-routes-by-hand) |
 | 防火墙拦什么 | 列出的 Claude 应用在代理之外的所有流量 | 走 TUN：只拦发往 Anthropic 公布网段的直连。走 PAC：与 Clash Party 相同的 LuLu 规则 |
 | 是否需要 `sudo` | 不需要，但要在系统设置里批准 LuLu 扩展 | 装 `pf` 规则时需要；走 PAC + LuLu 时 `pf` 可选 |
@@ -79,10 +79,12 @@ macOS 上只有一套四层设计。先选一个代理客户端。选 FlClash �
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/claude-route-route-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/claude-route-route-light.png" />
     <img alt="Claude Route 菜单：已选线路" src=".github/assets/claude-route-route-light.png" width="320" />
   </picture>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/claude-route-blocked-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/claude-route-blocked-light.png" />
     <img alt="Claude Route 菜单：已阻断" src=".github/assets/claude-route-blocked-light.png" width="320" />
   </picture>
 </p>
@@ -287,7 +289,8 @@ Overall: UNVERIFIED (pass=8 warn=0 unverified=1 fail=0 skip=5)
 2. 准备好新客户端的配置。
 3. 停掉旧客户端的部分，再运行 `bash skills/claude-ip-shield/flclash/setup.sh check`，确认端口已经空出来。
    - **从 Clash Party 换走：** 关闭它的 `17896` 监听和 PAC，如果要走 TUN，还要停用针对 Claude Desktop 的严格 LuLu 规则。
-   - **从 FlClash 换走：** 运行 `bash skills/claude-ip-shield/flclash/setup.sh uninstall`，并解绑中继脚本；装过 PAC 服务的要先移除它；不再需要 `pf` 规则的话一并移除。
+   - **从 FlClash 的 PAC 路径换走：** 在 macOS 上关闭每个已配置网络服务的「自动代理配置」。先运行 `bash skills/claude-ip-shield/flclash/setup.sh pac-remove`，再运行 `bash skills/claude-ip-shield/flclash/setup.sh uninstall`。最后移除 Claude 的 LuLu 规则，并按需移除 `pf` 规则。
+   - **从 FlClash 的 TUN 路径换走：** 运行 `bash skills/claude-ip-shield/flclash/setup.sh uninstall`，解绑中继脚本，并按需移除 `pf` 规则。
 4. 配好新客户端，用 `--client` 指明客户端再跑一次审计。
 5. 审计没有失败项、手动检查也通过后，再打开 Claude 应用。中途有一步失败，就先别打开。
 

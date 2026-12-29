@@ -108,17 +108,24 @@ final class Model: ObservableObject {
     func refresh() {
         queue.async {
             let result = Result { try self.controller.state() }
-            DispatchQueue.main.async { if !self.switching { self.apply(result) } }
+            DispatchQueue.main.async {
+                if self.switching { self.invalidateProbe() }
+                else { self.apply(result) }
+            }
         }
+    }
+
+    private func invalidateProbe() {
+        revision += 1
+        probing = false
+        reached = false
     }
 
     // Control requests are serialized, so a click is never lost behind a refresh.
     func select(_ route: String) {
         guard !switching else { return }
-        revision += 1
+        invalidateProbe()
         switching = true
-        probing = false
-        reached = false
         measuredAt = nil
         message = "Switching…"
         queue.async {
@@ -136,14 +143,15 @@ final class Model: ObservableObject {
     private func apply(_ result: Result<(now: String, routes: [String]), Error>) {
         switch result {
         case .success(let state):
-            if now != state.now || routes != state.routes || message.hasSuffix("…") && !probing {
+            let stateChanged = now != state.now || routes != state.routes
+            if stateChanged { invalidateProbe() }
+            if stateChanged || message.hasSuffix("…") && !probing {
                 message = state.now == blocked ? "Pick a route to reconnect" : "Claude access not tested yet"
-                reached = false
             }
             (now, routes) = (state.now, state.routes)
         case .failure(let error):
+            if now != nil { invalidateProbe() }
             now = nil
-            reached = false
             message = (error as? Failure ?? .offline).rawValue
         }
         changed()
@@ -171,7 +179,7 @@ final class Model: ObservableObject {
     }
 
     func probe() {
-        guard online, !probing else { return }
+        guard let probedRoute = now, online, !switching, !probing else { return }
         let started = revision
         probing = true
         reached = false
@@ -179,7 +187,7 @@ final class Model: ObservableObject {
         DispatchQueue.global(qos: .utility).async {
             let result = try? self.controller.probe()
             DispatchQueue.main.async {
-                guard self.revision == started else { return }
+                guard self.revision == started, self.now == probedRoute else { return }
                 self.probing = false
                 self.reached = result != nil
                 self.message = result.map { "Claude answered · " + $0 } ?? Failure.probe.rawValue
@@ -272,7 +280,7 @@ struct Panel: View {
                 Button(action: model.probe) {
                     Label("Test Claude", systemImage: "waveform.path.ecg").frame(maxWidth: .infinity)
                 }
-                .disabled(!model.online || model.probing)
+                .disabled(!model.online || model.switching || model.probing)
                 Button(role: .destructive) { model.select(blocked) } label: {
                     Label("Block", systemImage: "nosign").frame(maxWidth: .infinity)
                 }
